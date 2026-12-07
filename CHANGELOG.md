@@ -1,0 +1,101 @@
+# Changelog
+
+This project follows the compatibility rules in `STABILITY.md`. An entry that
+makes the conformance suite stricter names the rule it now enforces.
+
+## v1.0.0
+
+The first public release, and the start of the v1 compatibility promise. The
+module path is `github.com/xogtatech/artio-connect`. Requires Go 1.22. Process
+protocol 1 is part of the promise (`STABILITY.md`).
+
+Compared with the pre-release that lived inside Artio Ingest, connectors need
+these changes:
+
+### Removed
+
+- **`Registration.Contract` and the `Version` constant.** The module version
+  is the contract version (`STABILITY.md`). Delete `Contract: connect.Version`
+  from your registration.
+- **`EOF`.** It was `io.EOF` under a second, assignable name. Return
+  `io.EOF`.
+- **The package-level `Describe()`** that rendered the registry as text. Use
+  `Registered()`.
+
+### Changed
+
+- **`Config.Credential` is `func(ctx context.Context) (string, error)`.** A
+  nil `Credential` and one returning `("", nil)` both mean "no credential";
+  call `Config.ResolveCredential`, which reports both as `ErrNoCredential`.
+- **Discovery takes request structs:** `Tables(ctx, cfg, TablesRequest)` and
+  `Keys(ctx, cfg, KeysRequest)`, so later fields do not change the
+  signatures. `KeysRequest.Tables` narrows the answer to named tables.
+  `KindTable` and `KindView` name the values of `Table.Kind`.
+- **The context given to `Open` is the Source's lifetime**, not a bound on
+  opening. A platform keeps it alive until `Close` and cancels a read by
+  cancelling it.
+- **`Register` validates.** A kind must match `^[a-z][a-z0-9_-]*$`, and
+  `Describe` is required; anything else panics at init.
+
+### Specified
+
+Written into the `Source` documentation, where before they were implied or
+unstated:
+
+- **Errors are final.** After `Next` returns an error other than `io.EOF`,
+  every later call returns a non-nil error that is not `io.EOF`.
+- **`io.EOF` is returned unwrapped**, so `err == io.EOF` is the whole test.
+- **`Next` after `Close` is an error**, not `io.EOF`.
+- **Concurrency:** a Source is used by one goroutine; `Close` is never called
+  while `Next` runs; `Open`, `Tables` and `Keys` may run concurrently with
+  their own Configs.
+- **Canonical text forms** for integer, decimal, float, bool, date, time,
+  timestamp with and without zone, and binary.
+- **Columns** are non-empty, named and unique; an absent field's value is `""`.
+
+### Conformance suite
+
+`Verify` now also fails a connector that:
+
+- reports a field absent where the fixture's `Present` is empty (empty means
+  all present, and is checked as that);
+- ends with an error that wraps `io.EOF` instead of `io.EOF` itself;
+- has no columns, an unnamed column, or a column named twice, or whose
+  `Columns` changes after any row (not only the first);
+- gives an absent field a value;
+- answers `Next` after `Close` with a row or with `io.EOF`;
+- keeps reading after its context is cancelled, reports a clean end, or
+  resumes after the resulting error (checked within five seconds);
+- puts the credential in an error from `Open`, `Next` or `Close` — the suite
+  substitutes a sentinel secret containing characters URL escaping changes,
+  and looks for every escaped form;
+- panics when `Credential` is nil;
+- returns different rows when two sources are read at once.
+
+### Connectors as programs of their own
+
+New package `github.com/xogtatech/artio-connect/process`, so that a connector
+can be added to a released platform without rebuilding it:
+
+- **`Serve()`** makes a program a connector executable: it serves every kind
+  registered in it over the process protocol, version 1 (`PROTOCOL.md`).
+- **`RegisterDir(dir)`** finds the `artio-connector-*` executables in a
+  directory, asks each what it provides, and registers each kind with
+  `connect.Register`, all or nothing; a kind already registered is an error
+  naming both. **`Load(dir)`** does the same without registering.
+  **`Connector`** is what each returns: the `Registration` and the
+  executable's path. **`Protocol`**, **`ExecutablePrefix`** and **`EnvPrefix`**
+  name the protocol's version, the executables' prefix and the prefix of the
+  environment variables passed on.
+- An external Source keeps the contract whatever the executable does: only an
+  explicit end line followed by a clean exit is `io.EOF`; a crash, a kill, a
+  malformed line or a non-zero exit is an error. Stopping is SIGTERM, then a
+  kill after five seconds. The credential travels only on stdin; the
+  executable gets a short fixed environment and an empty working directory;
+  its log is forwarded with the credential removed, and a log that carried it
+  fails the read.
+- `Verify` and `VerifyRegistration` run unchanged against an external kind.
+
+`VerifyRegistration(t, kind, fixtures...)` is new: it checks the
+registration, runs `Verify` against the registered `Open`, and exercises
+`Tables` and `Keys` when they are offered.

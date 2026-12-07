@@ -1,0 +1,50 @@
+# Runs on GitHub (xogtatech/artio-connect) on every push and pull request.
+# ci/check.sh is the gate; this workflow runs it.
+#
+# Siblings: none. The module has no dependencies outside the standard
+# library and go.mod has no replace directive.
+
+name: ci
+
+on:
+  push:
+    branches: [main, "**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ci/check.sh (Go ${{ matrix.go }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The floor go.mod promises, and the newest release. STABILITY.md
+        # says which versions are supported; this is where it is held to it.
+        go: ["1.22.x", "stable"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          # No go.sum: there are no dependencies to cache.
+          cache: false
+
+      - name: ci/check.sh
+        run: sh ci/check.sh
+        env:
+          # Build with the toolchain this job installed, not one go.mod asks
+          # for, or the floor job silently tests the newest Go.
+          GOTOOLCHAIN: local
+          # govulncheck reports the standard library of the Go that runs it;
+          # on the floor job that is an old release whose fixes users get by
+          # upgrading Go, not this module. The stable job scans.
+          GOVULNCHECK: ${{ matrix.go == 'stable' && 'run' || 'skip' }}

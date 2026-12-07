@@ -1,0 +1,12 @@
+artio-connect
+Copyright 2026 Xogta Technologies Limited
+
+This product includes software developed at Xogta Technologies Limited.
+
+artio-connect is the contract a source connector implements, and the
+conformance suite that decides whether it has. It has no dependencies outside
+the Go standard library — deliberately, because it is the interface a third
+party implements, and an interface that drags a dependency tree behind it is
+not one people adopt.
+
+There is therefore no THIRD_PARTY_NOTICES.md: there is nothing to attribute.

@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Command connector is the executable the process package's tests run: one
+// correct connector, and connectors broken on purpose in the ways an
+// executable can break that a compiled-in connector cannot — dying part way,
+// ignoring SIGTERM, corrupting its stdout, logging its credential.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	connect "github.com/xogtatech/artio-connect"
+	"github.com/xogtatech/artio-connect/process"
+)
+
+func main() {
+	reg := func(kind, describe string, open connect.Opener) {
+		connect.Register(connect.Registration{Kind: kind, Describe: describe, Open: open,
+			Tables: tables, Keys: keys})
+	}
+	reg("test-good", "rows given as JSON in the location", openGood)
+	reg("test-truncate", "dies after two rows", openBroken("truncate"))
+	reg("test-hang", "ignores cancellation", openBroken("hang"))
+	reg("test-malformed", "writes a corrupt line to stdout", openBroken("malformed"))
+	reg("test-leak", "logs its credential", openBroken("leak"))
+	reg("test-slow", "one row, then waits for cancellation", openSlow)
+	reg("test-env", "reports what it was started with", openEnv)
+	reg("test-synthetic", "options.rows synthetic rows, for throughput", openSynthetic)
+	process.Serve()
+}
+
+// rows is a fixed list replayed as a Source; it is the correct connector
+// every broken one below is a variation of.
+type rows struct {
+	ctx     context.Context
+	cols    []string
+	rows    [][]*string
+	i       int
+	err     error
+	closed  bool
+	values  []string
+	present []bool
+	// hooks for the broken kinds
+	beforeRow func(i int) error
+}
+
+func (r *rows) Columns() []string { return r.cols }
+
+func (r *rows) Next() ([]string, []bool, error) {
+	switch {
+	case r.closed:
+		return nil, nil, errors.New("Next after Close")
+	case r.err != nil:
+		return nil, nil, r.err
+	case r.ctx.Err() != nil:
+		r.err = r.ctx.Err()
+		return nil, nil, r.err
+	case r.i >= len(r.rows):
+		return nil, nil, io.EOF
+	}
+	if r.beforeRow != nil {
+		if err := r.beforeRow(r.i); err != nil {
+			r.err = err
+			return nil, nil, err
+		}
+	}
+	row := r.rows[r.i]
+	r.i++
+	r.values, r.present = r.values[:0], r.present[:0]
+	for _, v := range row {
+		if v == nil {
+			r.values, r.present = append(r.values, ""), append(r.present, false)
+		} else {
+			r.values, r.present = append(r.values, *v), append(r.present, true)
+		}
+	}
+
+	return r.values, r.present, nil
+}
+
+func (r *rows) Close() error { r.closed = true; return nil }
+
+// openGood reads Location as a JSON array of rows, each an array of strings
+// and nulls, under options.columns (comma separated). options.password, when
+// set, is the credential it insists on, as a database login would.
+func openGood(ctx context.Context, cfg connect.Config) (connect.Source, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if want := cfg.Options["password"]; want != "" {
+		got, err := cfg.ResolveCredential(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if got != want {
+			return nil, errors.New("login failed for user tester")
+		}
+	}
+	r := &rows{ctx: ctx, cols: strings.Split(cfg.Options["columns"], ",")}
+	if err := json.Unmarshal([]byte(cfg.Location), &r.rows); err != nil {
+		return nil, fmt.Errorf("location: %w", err)
+	}
+
+	return r, nil
+}
+
+func openBroken(how string) connect.Opener {
+	return func(ctx context.Context, cfg connect.Config) (connect.Source, error) {
+		src, err := openGood(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		r := src.(*rows)
+		switch how {
+		case "leak":
+			secret, _ := cfg.ResolveCredential(ctx)
+			fmt.Fprintf(os.Stderr, "connecting with password %s\n", secret)
+		case "truncate":
+			r.beforeRow = func(i int) error {
+				if i == 2 {
+					time.Sleep(150 * time.Millisecond) // let Serve flush the two rows
+					os.Exit(0)                         // a clean exit, and still not an end
+				}
+				return nil
+			}
+		case "malformed":
+			r.beforeRow = func(i int) error {
+				if i == 1 {
+					time.Sleep(150 * time.Millisecond)
+					fmt.Fprintln(os.Stdout, `["half a row",`)
+				}
+				return nil
+			}
+		case "hang":
+			return &hangOnCancel{rows: r}, nil
+		}
+		return r, nil
+	}
+}
+
+// hangOnCancel is a connector blocked in a driver that ignores its context:
+// each row takes a while, and once the context is cancelled Next never
+// returns at all.
+type hangOnCancel struct{ *rows }
+
+func (h *hangOnCancel) Next() ([]string, []bool, error) {
+	if h.ctx.Err() != nil {
+		select {}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if h.ctx.Err() != nil {
+		select {}
+	}
+	return h.rows.Next()
+}
+
+// openSlow produces one row, then waits for its context: what a queue looks
+// like. The row must reach the platform without waiting for a full buffer.
+func openSlow(ctx context.Context, cfg connect.Config) (connect.Source, error) {
+	v := "first"
+	r := &rows{ctx: ctx, cols: []string{"v"}, rows: [][]*string{{&v}, {&v}}}
+	r.beforeRow = func(i int) error {
+		if i == 1 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}
+
+	return r, nil
+}
+
+// openEnv reports its argv, working directory and environment as rows of
+// (name, value), so the tests can check what a connector is given.
+func openEnv(ctx context.Context, cfg connect.Config) (connect.Source, error) {
+	wd, _ := os.Getwd()
+	argv := strings.Join(os.Args, " ")
+	out := [][]*string{{ptr("argv"), &argv}, {ptr("cwd"), &wd}}
+	for _, kv := range os.Environ() {
+		name, value, _ := strings.Cut(kv, "=")
+		out = append(out, []*string{ptr("env:" + name), ptr(value)})
+	}
+
+	return &rows{ctx: ctx, cols: []string{"name", "value"}, rows: out}, nil
+}
+
+func ptr(s string) *string { return &s }
+
+// openSynthetic produces options.rows rows of five columns, for measuring
+// what the protocol costs.
+func openSynthetic(ctx context.Context, cfg connect.Config) (connect.Source, error) {
+	n, err := strconv.Atoi(cfg.Options["rows"])
+	if err != nil {
+		return nil, fmt.Errorf("options.rows: %w", err)
+	}
+
+	return &synthetic{ctx: ctx, n: n, values: make([]string, 5), present: make([]bool, 5)}, nil
+}
+
+type synthetic struct {
+	ctx     context.Context
+	n, i    int
+	values  []string
+	present []bool
+	buf     []byte
+}
+
+func (s *synthetic) Columns() []string {
+	return []string{"id", "name", "amount", "created", "note"}
+}
+
+func (s *synthetic) Next() ([]string, []bool, error) {
+	if err := s.ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if s.i >= s.n {
+		return nil, nil, io.EOF
+	}
+	i := s.i
+	s.i++
+	s.values[0] = strconv.Itoa(i)
+	s.values[1] = "customer " + strconv.Itoa(i%9973)
+	s.values[2] = strconv.Itoa(i%100000) + "." + strconv.Itoa(10+i%90)
+	s.values[3] = "2026-09-11T14:30:05Z"
+	s.values[4] = "a note with \"quotes\" and a tab\there"
+	for j := range s.present {
+		s.present[j] = true
+	}
+	if i%7 == 0 {
+		s.values[4], s.present[4] = "", false
+	}
+
+	return s.values, s.present, nil
+}
+
+func (s *synthetic) Close() error { return nil }
+
+func tables(ctx context.Context, cfg connect.Config, req connect.TablesRequest) ([]connect.Table, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	all := []connect.Table{
+		{Schema: "s", Name: "t1", Kind: connect.KindTable},
+		{Schema: "s", Name: "v1", Kind: connect.KindView},
+		{Schema: "other", Name: "t2", Kind: connect.KindTable},
+	}
+	var out []connect.Table
+	for _, t := range all {
+		if req.Schema == "" || req.Schema == t.Schema {
+			out = append(out, t)
+		}
+	}
+
+	return out, nil
+}
+
+func keys(ctx context.Context, cfg connect.Config, req connect.KeysRequest) ([]connect.TableKeys, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []connect.TableKeys
+	for _, t := range req.Tables {
+		out = append(out, connect.TableKeys{Schema: req.Schema, Name: t, PrimaryKey: []string{"id"}, NotNull: []string{"id"}})
+	}
+
+	return out, nil
+}
