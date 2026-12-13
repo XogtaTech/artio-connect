@@ -16,6 +16,7 @@ import (
 	"time"
 
 	connect "github.com/xogtatech/artio-connect"
+	"github.com/xogtatech/artio-connect/connectv2"
 )
 
 // Serve runs this program as a connector executable: it answers the platform
@@ -65,10 +66,12 @@ const (
 const maxRequest = 16 << 20
 
 const usage = `This program is an Artio connector. A platform runs it; a person
-normally does not. It speaks artio-connect process protocol v1:
+normally does not. It speaks artio-connect process protocols 1 and 2:
 
   %[1]s describe    print the connectors this program has, as JSON
-  %[1]s open        read the request on stdin, stream its rows as JSON Lines
+  %[1]s open        read the request on stdin, stream its rows (protocol 1:
+                    JSON Lines; protocol 2: binary batch frames)
+  %[1]s plan        protocol 2: read the request on stdin, print the read's plan
   %[1]s tables      read the request on stdin, print what the source holds
   %[1]s keys        read the request on stdin, print the tables' keys
 
@@ -84,12 +87,12 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	switch args[0] {
 	case "describe":
 		return serveDescribe(stdout, stderr)
-	case "open", "tables", "keys":
+	case "open", "tables", "keys", "plan":
 	case "-h", "-help", "--help", "help":
 		fmt.Fprintf(stderr, usage, programName())
 		return exitOK
 	default:
-		fmt.Fprintf(stderr, "%s: %q is not a command of protocol v1\n\n", programName(), args[0])
+		fmt.Fprintf(stderr, "%s: %q is not a command of protocol 1 or 2\n\n", programName(), args[0])
 		fmt.Fprintf(stderr, usage, programName())
 		return exitUsage
 	}
@@ -110,7 +113,13 @@ func serve(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 		cfg.Options = map[string]string{}
 	}
 
+	if req.Protocol == Protocol2 && (args[0] == "open" || args[0] == "plan") {
+		return serve2(ctx, args[0], req, cfg, stdout, scrub)
+	}
 	switch args[0] {
+	case "plan":
+		writeFailure(stdout, errors.New("plan is a command of protocol 2, and the request is protocol 1"), scrub)
+		return exitUsage
 	case "tables":
 		if reg.Tables == nil {
 			writeFailure(stdout, fmt.Errorf("the %s connector cannot list its tables", reg.Kind), scrub)
@@ -159,10 +168,20 @@ func serveDescribe(stdout, stderr io.Writer) int {
 	entries := make([]describeEntry, len(regs))
 	for i, r := range regs {
 		entries[i] = describeEntry{Kind: r.Kind, Describe: r.Describe, Tables: r.Tables != nil, Keys: r.Keys != nil}
+		// Only a kind with a v2 side of its own is offered over protocol 2.
+		// A v1 kind stays on protocol 1, where its rows are flushed as they
+		// come; the platform adapts it to v2 on its own side.
+		if connectv2.Native(r.Kind) {
+			r2, err := connectv2.Lookup(r.Kind)
+			if err == nil {
+				entries[i].V2 = &describeV2{Plan: r2.Plan != nil, Capabilities: r2.Capabilities}
+			}
+		}
 	}
 	version := Protocol
 
-	return writeReply(stdout, describeReply{Protocol: &version, Connectors: entries})
+	return writeReply(stdout, describeReply{Protocol: &version, Protocols: []int{Protocol, Protocol2},
+		Connectors: entries})
 }
 
 func readRequest(stdin io.Reader) (request, connect.Registration, error) {
@@ -177,11 +196,11 @@ func readRequest(stdin io.Reader) (request, connect.Registration, error) {
 	// Not DisallowUnknownFields: a later v1 platform may send a field this
 	// program predates, and the protocol says it is ignored.
 	if err := json.Unmarshal(body, &req); err != nil {
-		return req, connect.Registration{}, fmt.Errorf("the request is not protocol v1 JSON: %w", err)
+		return req, connect.Registration{}, fmt.Errorf("the request is not protocol JSON: %w", err)
 	}
-	if req.Protocol != Protocol {
+	if req.Protocol != Protocol && req.Protocol != Protocol2 {
 		return req, connect.Registration{}, fmt.Errorf("the platform speaks protocol %d; this "+
-			"connector speaks %d", req.Protocol, Protocol)
+			"connector speaks %d and %d", req.Protocol, Protocol, Protocol2)
 	}
 	reg, err := connect.Lookup(req.Kind)
 	if err != nil {

@@ -268,3 +268,9 @@ is protocol 2. `describe` reports the version, a v1 platform refuses an
 executable that reports another, and the request carries it so a connector
 can refuse a platform that sends another. A platform that supports two
 versions decides per executable from `describe`.
+
+Protocol 2 ([`PROTOCOL-2.md`](PROTOCOL-2.md), experimental) is negotiated
+within these rules, so nothing above changes for either side: `describe`
+keeps `"protocol": 1` and offers 2 through new members a v1 platform
+ignores, and a platform sends a protocol 2 request only to an executable
+that offered it, for a kind it offered it for.

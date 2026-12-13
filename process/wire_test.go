@@ -208,9 +208,19 @@ func TestServe(t *testing.T) {
 	if code != 1 || out != "{\"error\":\"cannot open fail\"}\n" {
 		t.Errorf("a failed open: %d %q", code, out)
 	}
+	code, out, _ = run([]string{"open"}, `{"protocol":3,"kind":"serve-test"}`)
+	if code != 2 || !strings.Contains(out, "speaks protocol 3") {
+		t.Errorf("protocol 3: %d %q", code, out)
+	}
+	// Protocol 2 is offered only for a kind with a v2 side; a v1 kind asked
+	// for it refuses rather than answering in a protocol it was not offered in.
 	code, out, _ = run([]string{"open"}, `{"protocol":2,"kind":"serve-test"}`)
-	if code != 2 || !strings.Contains(out, "speaks protocol 2") {
-		t.Errorf("protocol 2: %d %q", code, out)
+	if code != 2 || !strings.Contains(out, "no v2 side") {
+		t.Errorf("protocol 2 for a v1 kind: %d %q", code, out)
+	}
+	code, out, _ = run([]string{"plan"}, req("x"))
+	if code != 2 || !strings.Contains(out, "plan is a command of protocol 2") {
+		t.Errorf("plan in protocol 1: %d %q", code, out)
 	}
 	code, out, _ = run([]string{"open"}, `{"protocol":1,"kind":"serve-test","later_field":true}`)
 	if code != 0 {

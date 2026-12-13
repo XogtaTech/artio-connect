@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	connect "github.com/xogtatech/artio-connect"
+	"github.com/xogtatech/artio-connect/connectv2"
 )
 
 // The messages of protocol v1, as JSON. PROTOCOL.md is the normative
@@ -19,6 +20,10 @@ import (
 type describeReply struct {
 	Protocol   *int            `json:"protocol"`
 	Connectors []describeEntry `json:"connectors"`
+
+	// Protocols lists every version the executable speaks. Protocol 2
+	// added it; a v1 platform ignores it and reads Protocol, which stays 1.
+	Protocols []int `json:"protocols,omitempty"`
 }
 
 type describeEntry struct {
@@ -26,6 +31,9 @@ type describeEntry struct {
 	Describe string `json:"describe"`
 	Tables   bool   `json:"tables"`
 	Keys     bool   `json:"keys"`
+
+	// V2 is present for a kind with a native v2 side (protocol 2).
+	V2 *describeV2 `json:"v2,omitempty"`
 }
 
 // request is the one JSON object the platform writes to a connector's stdin
@@ -37,6 +45,13 @@ type request struct {
 	Options    map[string]string `json:"options"`
 	Credential *string           `json:"credential,omitempty"`
 	Request    requestDetail     `json:"request"`
+
+	// Protocol 2 only: the read for plan and open, and for open the split,
+	// where to resume, and the most rows a batch frame may hold.
+	Read      *connectv2.ReadRequest `json:"read,omitempty"`
+	Split     *connectv2.Split       `json:"split,omitempty"`
+	Resume    []byte                 `json:"resume,omitempty"`
+	BatchRows int                    `json:"batch_rows,omitempty"`
 }
 
 // requestDetail carries TablesRequest and KeysRequest. One struct for both,

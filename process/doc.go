@@ -69,4 +69,14 @@
 //
 // PROTOCOL.md in the module is the normative description of the protocol,
 // for anyone implementing it in another language.
+//
+// # Protocol 2 (experimental)
+//
+// A connector registered with connectv2.Register is also served over
+// process protocol 2 (PROTOCOL-2.md): a plan verb, and binary frames of
+// typed columnar batches. Serve offers it in describe for each such kind,
+// alongside protocol 1, which every kind keeps. RegisterDir gives each kind
+// an executable offers over protocol 2 its v2 side through
+// connectv2.Upgrade, so connectv2.Lookup reads it natively; connect.Lookup
+// still reads it over protocol 1.
 package process

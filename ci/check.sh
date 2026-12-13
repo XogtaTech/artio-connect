@@ -31,9 +31,10 @@ cat <<'GAPS'
 
 == passed. what this gate does not cover:
 
-  - Connectors other than the example. The suite's strength is measured
-    against connectors broken on purpose in conformance_test.go; a way of
-    breaking one that nobody has thought of yet passes until it is added.
+  - Connectors other than the example and the v2 reference connector
+    (connectv2/memory). Each suite's strength is measured against connectors
+    broken on purpose in its conformance_test.go; a way of breaking one that
+    nobody has thought of yet passes until it is added.
   - Windows. The process package builds and vets for it, but CI runs on
     Linux only and the protocol tests written as shell scripts are Unix
     only; on Windows stopping a connector is a kill, so a connector that

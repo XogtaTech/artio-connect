@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package memory is the reference v2 connector: tables held in memory,
+// read with every capability the contract has — projection, filter
+// pushdown, partitions, resume tokens and a watermark — so that each can be
+// seen working, and so the conformance suite has a connector to pass that
+// exercises all of it.
+//
+// It is written only against the published contract, as a third party's
+// connector would be. It does not register itself: New returns a
+// Registration, and a program registers it under the kind it chooses.
+//
+//	connectv2.Register(memory.New("memory", map[string]memory.Table{"people": people}))
+//
+// Config.Location names the table. Options:
+//
+//	splits     how many splits a plan has at most (default 1); each is a
+//	           contiguous run of rows
+//	watermark  a column to report as the plan's watermark
+//	password   when set, the credential must equal it — the shape of a
+//	           database login, for testing what happens to a secret
+//
+// It applies every element of a filter except those containing an OR,
+// which it reports unapplied for the platform to evaluate: a connector that
+// pushes down part of a filter is the case worth demonstrating.
+package memory
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+
+	connect "github.com/xogtatech/artio-connect"
+	"github.com/xogtatech/artio-connect/connectv2"
+)
+
+// Table is one table: its schema and its rows, each a Value per column.
+type Table struct {
+	Schema connectv2.Schema
+	Rows   [][]connectv2.Value
+}
+
+type table struct {
+	schema connectv2.Schema
+	all    *connectv2.Batch // every row, for compiled predicates to read
+	rows   [][]connectv2.Value
+}
+
+// New returns a Registration of kind that reads tables by name. It panics
+// on a table whose rows do not fit its schema, since that is a bug in the
+// program calling it.
+func New(kind string, tables map[string]Table) connectv2.Registration {
+	ts := make(map[string]*table, len(tables))
+	for name, t := range tables {
+		if err := t.Schema.Check(); err != nil {
+			panic(fmt.Sprintf("memory: table %s: %v", name, err))
+		}
+		all := connectv2.NewBatch(t.Schema, len(t.Rows))
+		for i, r := range t.Rows {
+			if err := all.AppendRow(t.Schema, r); err != nil {
+				panic(fmt.Sprintf("memory: table %s row %d: %v", name, i, err))
+			}
+		}
+		ts[name] = &table{schema: t.Schema, all: all, rows: t.Rows}
+	}
+	c := &connector{kind: kind, tables: ts}
+
+	return connectv2.Registration{
+		Kind:     kind,
+		Describe: "tables held in memory, with every v2 capability",
+		Capabilities: connectv2.Capabilities{
+			Projection: true, Filter: true, Partitions: true, Resume: true, Watermark: true,
+		},
+		Plan:   c.plan,
+		Open:   c.open,
+		Tables: c.listTables,
+	}
+}
+
+type connector struct {
+	kind   string
+	tables map[string]*table
+}
+
+type settings struct {
+	t         *table
+	splits    int
+	watermark string
+}
+
+func (c *connector) settings(ctx context.Context, cfg connect.Config) (settings, error) {
+	if err := ctx.Err(); err != nil {
+		return settings{}, err
+	}
+	s := settings{splits: 1}
+	for k, v := range cfg.Options {
+		switch k {
+		case "splits":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return s, fmt.Errorf("memory: option splits must be a positive integer, not %q", v)
+			}
+			s.splits = n
+		case "watermark":
+			s.watermark = v
+		case "password":
+			got, err := cfg.ResolveCredential(ctx)
+			if err != nil {
+				return s, fmt.Errorf("memory: this table needs a credential: %w", err)
+			}
+			if got != v {
+				return s, errors.New("memory: login failed for user tester")
+			}
+		default:
+			return s, fmt.Errorf("memory: unknown option %q", k)
+		}
+	}
+	t, ok := c.tables[cfg.Location]
+	if !ok {
+		return s, fmt.Errorf("memory: no table %q", cfg.Location)
+	}
+	s.t = t
+	if s.watermark != "" && t.schema.Index(s.watermark) < 0 {
+		return s, fmt.Errorf("memory: the watermark %q is not a column", s.watermark)
+	}
+
+	return s, nil
+}
+
+func (c *connector) listTables(ctx context.Context, cfg connect.Config, req connect.TablesRequest) ([]connect.Table, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]connect.Table, 0, len(c.tables))
+	for name := range c.tables {
+		out = append(out, connect.Table{Name: name, Kind: connect.KindTable})
+	}
+
+	return out, nil
+}
+
+// applied is which filter elements this connector evaluates itself: those
+// without an OR.
+func applied(filter []connectv2.Expr) []bool {
+	out := make([]bool, len(filter))
+	for i, f := range filter {
+		out[i] = !hasOr(f)
+	}
+
+	return out
+}
+
+func hasOr(e connectv2.Expr) bool {
+	if e.Op == connectv2.OpOr {
+		return true
+	}
+	for _, a := range e.Args {
+		if hasOr(a) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s settings) projected(cols []string) (connectv2.Schema, []int, error) {
+	if cols == nil {
+		idx := make([]int, len(s.t.schema.Columns))
+		for i := range idx {
+			idx[i] = i
+		}
+		return s.t.schema, idx, nil
+	}
+	out := connectv2.Schema{Columns: make([]connectv2.Column, len(cols))}
+	idx := make([]int, len(cols))
+	for i, name := range cols {
+		j := s.t.schema.Index(name)
+		if j < 0 {
+			return out, nil, fmt.Errorf("memory: no column %q", name)
+		}
+		out.Columns[i], idx[i] = s.t.schema.Columns[j], j
+	}
+
+	return out, idx, nil
+}
+
+func (c *connector) plan(ctx context.Context, cfg connect.Config, req connectv2.ReadRequest) (connectv2.Plan, error) {
+	s, err := c.settings(ctx, cfg)
+	if err != nil {
+		return connectv2.Plan{}, err
+	}
+	schema, _, err := s.projected(req.Columns)
+	if err != nil {
+		return connectv2.Plan{}, err
+	}
+	for _, f := range req.Filter {
+		if err := f.Check(s.t.schema); err != nil {
+			return connectv2.Plan{}, fmt.Errorf("memory: %w", err)
+		}
+	}
+	n := s.splits
+	if req.MaxSplits > 0 && n > req.MaxSplits {
+		n = req.MaxSplits
+	}
+	if rows := len(s.t.rows); n > rows {
+		n = max(rows, 1)
+	}
+	p := connectv2.Plan{Schema: schema, Applied: applied(req.Filter)}
+	for k := 0; k < n; k++ {
+		start, end := k*len(s.t.rows)/n, (k+1)*len(s.t.rows)/n
+		p.Splits = append(p.Splits, connectv2.Split{
+			ID:    fmt.Sprintf("rows-%d-%d", start, end),
+			Token: []byte(fmt.Sprintf("%d:%d", start, end)),
+		})
+	}
+	if s.watermark != "" && schema.Index(s.watermark) >= 0 {
+		p.Watermark = s.watermark
+	}
+
+	return p, nil
+}
+
+func (c *connector) open(ctx context.Context, cfg connect.Config, req connectv2.OpenRequest) (connectv2.Source, error) {
+	s, err := c.settings(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	schema, idx, err := s.projected(req.Read.Columns)
+	if err != nil {
+		return nil, err
+	}
+	var start, end int
+	if _, err := fmt.Sscanf(string(req.Split.Token), "%d:%d", &start, &end); err != nil ||
+		start < 0 || end < start || end > len(s.t.rows) ||
+		!bytes.Equal(req.Split.Token, []byte(fmt.Sprintf("%d:%d", start, end))) {
+		return nil, fmt.Errorf("memory: split token %q is not one this table's plan gave", req.Split.Token)
+	}
+	pos := start
+	if req.Resume != nil {
+		n, err := strconv.Atoi(string(req.Resume))
+		if err != nil || n < start || n > end {
+			return nil, fmt.Errorf("memory: resume token %q is not within split %s", req.Resume, req.Split.ID)
+		}
+		pos = n
+	}
+	src := &source{ctx: ctx, t: s.t, schema: schema, idx: idx, pos: pos, end: end,
+		row: make([]connectv2.Value, len(idx))}
+	for i, f := range req.Read.Filter {
+		if !applied(req.Read.Filter)[i] {
+			continue
+		}
+		p, err := connectv2.Compile(f, s.t.schema)
+		if err != nil {
+			return nil, fmt.Errorf("memory: %w", err)
+		}
+		src.preds = append(src.preds, p)
+	}
+
+	return src, nil
+}
+
+type source struct {
+	ctx      context.Context
+	t        *table
+	schema   connectv2.Schema
+	idx      []int
+	preds    []connectv2.Predicate
+	pos, end int
+	batch    *connectv2.Batch
+	row      []connectv2.Value
+	err      error
+	closed   bool
+}
+
+func (s *source) Schema() connectv2.Schema { return s.schema }
+
+func (s *source) NextBatch(max int) (*connectv2.Batch, error) {
+	switch {
+	case s.closed:
+		return nil, errors.New("memory: NextBatch after Close")
+	case s.err != nil:
+		return nil, s.err
+	case s.ctx.Err() != nil:
+		s.err = fmt.Errorf("memory: %w", s.ctx.Err())
+		return nil, s.err
+	}
+	if s.batch == nil {
+		s.batch = connectv2.NewBatch(s.schema, min(max, 1024))
+	}
+	b := s.batch
+	b.Reset()
+	for b.Rows < max && s.pos < s.end {
+		i := s.pos
+		s.pos++
+		keep := true
+		for _, p := range s.preds {
+			if !p(s.t.all, i) {
+				keep = false
+				break
+			}
+		}
+		if !keep {
+			continue
+		}
+		for o, j := range s.idx {
+			s.row[o] = s.t.rows[i][j]
+		}
+		if err := b.AppendRow(s.schema, s.row); err != nil {
+			s.err = fmt.Errorf("memory: %w", err)
+			return nil, s.err
+		}
+	}
+	if b.Rows == 0 {
+		return nil, io.EOF
+	}
+	b.Resume = strconv.AppendInt(b.Resume[:0], int64(s.pos), 10)
+
+	return b, nil
+}
+
+func (s *source) Close() error {
+	s.closed = true
+	return nil
+}
