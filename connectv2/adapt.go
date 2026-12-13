@@ -193,6 +193,13 @@ func (a *toV1) Next() ([]string, []bool, error) {
 	if a.err != nil {
 		return nil, nil, a.err
 	}
+	if err := a.ctx.Err(); err != nil {
+		// Checked before every row, not only before reading a batch: the
+		// rest of a batch read before the cancellation is still buffered
+		// here, and handing it out would be a cancelled read carrying on.
+		a.err = err
+		return nil, nil, err
+	}
 	for a.batch == nil || a.at >= a.batch.Rows {
 		b, err := a.src.NextBatch(1024)
 		if err == io.EOF && a.next < len(a.splits) {

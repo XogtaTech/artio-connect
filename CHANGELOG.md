@@ -3,6 +3,24 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## v1.1.1
+
+### Fixed
+
+- **`connectv2.ToV1` delivered rows after cancellation.** The adapter reads a
+  v2 source a batch at a time and hands the rows out one by one; once the
+  context passed to `Open` was cancelled, the rest of the batch already
+  buffered was still handed out, and the cancellation was only seen when the
+  next batch was due. `Next` now checks the context before every row: after
+  cancellation it returns the context's error, and keeps returning it, with
+  no further rows. A v1 platform reading a v2 connector (any kind registered
+  with `connectv2.Register`) is affected; nothing else changed.
+
+  The other places that buffer were checked and already stop: the process
+  package's protocol 1 and protocol 2 readers check the context before every
+  row and every slice of a frame, `connectv2.FromV1` and `Prepare`'s
+  sources hold nothing between calls.
+
 ## v1.1.0
 
 ### Added — contract v2, experimental
