@@ -34,6 +34,7 @@ func main() {
 	reg("test-slow", "one row, then waits for cancellation", openSlow)
 	reg("test-env", "reports what it was started with", openEnv)
 	reg("test-synthetic", "options.rows synthetic rows, for throughput", openSynthetic)
+	registerV2()
 	process.Serve()
 }
 

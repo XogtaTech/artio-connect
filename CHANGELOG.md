@@ -3,6 +3,49 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+### Added — contract v2, experimental
+
+Nothing in package `connect` changed, and nothing in process protocol 1. A
+connector or platform built against v1.0.0 behaves exactly as before.
+
+- **Package `connectv2`**: the v2 contract (`docs/design/contract-v2.md`).
+  Typed schemas (`Type`, `Column`, `Schema`) and columnar `Batch`es; a
+  `Registration` with declared `Capabilities` (projection, filter,
+  partitions, resume, watermark), an optional `Plan` and a split-level
+  `Open`; filters as `Expr` trees with pinned-down semantics (`Eval`,
+  `Compile`); `Prepare`, which reads exactly what a `ReadRequest` asks for
+  whatever the connector pushes down; `FormatText`/`ParseText` for the v1
+  canonical text forms; `CheckBatch` and `CheckPlan`.
+- **One registry for both versions.** `connectv2.Register` registers with
+  package `connect` too, through `ToV1`; `connectv2.Lookup` adapts a v1
+  connector through `FromV1`; `connectv2.Upgrade` gives a kind already in
+  `connect` a v2 side.
+- **`connectv2.Verify` and `VerifyRegistration`**, the v2 conformance suite,
+  which tests declared capabilities in both directions.
+- **Package `connectv2/memory`**, a reference connector with every
+  capability.
+- **Process protocol 2** (`PROTOCOL-2.md`): negotiated through new members
+  of protocol 1's `describe` (`protocols`, and `v2` per kind) and request
+  (`read`, `split`, `resume`, `batch_rows`), a `plan` verb, and binary
+  batch frames. `process.Protocol2`; `process.Connector.V2`, the v2 side of a
+  kind that offers it, which `RegisterDir` passes to `connectv2.Upgrade`.
+  `describe` still reports `"protocol": 1`.
+
+### Changed
+
+- An executable built with this release accepts a request with
+  `"protocol": 2` for a kind it offered over protocol 2; it refuses other
+  versions as before. Only a platform that read `protocols` from `describe`
+  sends one.
+
+### Fixed
+
+- A data race in the process package's tests: the goroutines that stop and
+  reap a connector read the package's grace period while a test changed it.
+  Each connector run now reads it once, when it starts.
+
 ## v1.0.0
 
 The first public release, and the start of the v1 compatibility promise. The

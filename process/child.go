@@ -44,6 +44,11 @@ type child struct {
 	stopping    atomic.Bool   // it was asked to stop
 	killed      atomic.Bool   // it did not stop within grace, and was killed
 	waitErr     error
+
+	// grace is the package's grace, read once when the child starts, so
+	// that the goroutines which stop and reap it never read the package
+	// variable a test may be changing.
+	grace time.Duration
 }
 
 // start runs `<path> <verb>`, writes req to its stdin and closes it, and
@@ -65,7 +70,7 @@ func start(ctx context.Context, path, verb, logName string, req []byte, scrub sc
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	c := &child{stdout: r, dir: dir, req: req, reaped: make(chan struct{}),
+	c := &child{stdout: r, dir: dir, req: req, reaped: make(chan struct{}), grace: grace,
 		logs: newLogWriter("connector "+logName+": ", scrub)}
 	c.cmd = exec.Command(path, verb)
 	c.cmd.Env = platformEnv()
@@ -75,7 +80,7 @@ func start(ctx context.Context, path, verb, logName string, req []byte, scrub sc
 	c.cmd.Stderr = c.logs
 	// A grandchild the connector started could hold its stderr open after
 	// it exits; without this, Wait would wait for the grandchild too.
-	c.cmd.WaitDelay = grace
+	c.cmd.WaitDelay = c.grace
 	if err := c.cmd.Start(); err != nil {
 		_ = r.Close()
 		_ = w.Close()
@@ -106,7 +111,7 @@ func (c *child) stop() {
 	}
 	_ = terminate(c.cmd.Process)
 	go func() {
-		t := time.NewTimer(grace)
+		t := time.NewTimer(c.grace)
 		defer t.Stop()
 		select {
 		case <-t.C:
@@ -137,7 +142,7 @@ func (c *child) closeOut() { c.closeStdout.Do(func() { _ = c.stdout.Close() }) }
 // within grace of being reaped is killed: reap is called when the stream is
 // over, so nothing it does now can be legitimate work.
 func (c *child) reap() (extra int64) {
-	t := time.AfterFunc(grace, c.kill)
+	t := time.AfterFunc(c.grace, c.kill)
 	extra, _ = io.Copy(io.Discard, c.stdout)
 	c.waitErr = c.cmd.Wait()
 	t.Stop()
@@ -157,7 +162,7 @@ func (c *child) reap() (extra int64) {
 // that nobody asked for.
 func (c *child) exitProblem() string {
 	if c.killed.Load() {
-		return fmt.Sprintf("did not stop within %v of being asked to, and was killed", grace)
+		return fmt.Sprintf("did not stop within %v of being asked to, and was killed", c.grace)
 	}
 	if c.waitErr == nil {
 		return ""

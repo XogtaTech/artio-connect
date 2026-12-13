@@ -33,6 +33,13 @@ implemented by two connectors so far, both written by XogtaTech:
 contract gets in your way, open an issue: that is the feedback v1 has not had
 yet, and it shapes what v1 adds.
 
+**New, experimental: contract v2** ([`connectv2`](connectv2/)) — typed
+columnar batches, projection and filter pushdown, partitioned and resumable
+reads, each declared by the connector and tested by its own conformance
+suite. It sits beside v1 in this module and changes nothing about it; it is
+outside the v1 stability promise until a platform reads through it. See
+[Contract v2](#contract-v2-experimental).
+
 ## A complete connector
 
 One row per line of the location, in one column. Everything the contract asks
@@ -336,6 +343,58 @@ credential, as well as everything it checks in process.
 
 [`PROTOCOL.md`](PROTOCOL.md) is the protocol, written for implementing either
 side in another language.
+
+## Contract v2 (experimental)
+
+[`connectv2`](connectv2/) is the next contract, added beside v1 rather than
+replacing it. A v2 connector declares what it can do and hands over typed
+columnar batches:
+
+```go
+type Source interface {
+    Schema() connectv2.Schema               // typed columns: bool, int64, float64,
+                                            // decimal(p,s), string, bytes, date, time,
+                                            // timestamp with and without zone
+    NextBatch(max int) (*connectv2.Batch, error) // 1..max rows, or io.EOF
+    Close() error
+}
+
+connectv2.Register(connectv2.Registration{
+    Kind: "mykind", Describe: "...",
+    Capabilities: connectv2.Capabilities{Projection: true, Filter: true, Partitions: true, Resume: true},
+    Plan: plan, // columns + filter + max splits in; schema, splits, which filters it applied out
+    Open: open, // one split, optionally from a resume token
+})
+```
+
+A platform reads through `connectv2.Prepare`, which plans the read, lets the
+connector do what it declared, and does the rest itself — so the rows are
+exactly what was asked for, whatever the connector can push down. The splits
+of a plan are independent and can be read in parallel.
+
+- **Both versions, one registry.** `connectv2.Register` also registers the
+  connector with package `connect`, adapted to v1 text rows, so a v1 platform
+  reads it unchanged. `connectv2.Lookup` finds v1 connectors too, adapted to
+  v2 with no capabilities and every column a string.
+- **Typed, exactly.** Decimals up to 18 digits are unscaled `int64`, larger
+  ones canonical text; timestamps keep nanoseconds, years 1–9999 and their
+  offset. `FormatText` and `ParseText` convert to and from the v1 text forms
+  above, exactly.
+- **Conformance.** `connectv2.Verify` holds every declared capability to its
+  rules and every undeclared one to staying unused: a filter reported applied
+  must select exactly what the platform would; splits must cover the read
+  with no overlap; a resume token must give no gap and no repeat.
+  [`connectv2/memory`](connectv2/memory/) is a reference connector with every
+  capability, and the suite's own test breaks it in 22 ways.
+- **As its own program.** `process.Serve` speaks process protocol 2
+  ([`PROTOCOL-2.md`](PROTOCOL-2.md)) for v2 kinds: binary frames of typed
+  batches, about 2.7 times protocol 1's rows per second on the repository's
+  benchmark. It is negotiated per executable and per kind, so v1 platforms
+  and v1 executables keep speaking protocol 1 with each other and with it.
+
+The design, the compatibility matrix and the plan for moving Artio and its
+connectors to v2 are in
+[`docs/design/contract-v2.md`](docs/design/contract-v2.md).
 
 ## Versioning and stability
 

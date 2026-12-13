@@ -11,6 +11,7 @@ import (
 	"time"
 
 	connect "github.com/xogtatech/artio-connect"
+	"github.com/xogtatech/artio-connect/connectv2"
 )
 
 // TestThroughput reads the synthetic connector through the protocol and the
@@ -103,3 +104,56 @@ func (s *syntheticSource) Next() ([]string, []bool, error) {
 }
 
 func (s *syntheticSource) Close() error { return nil }
+
+// TestThroughputV2 reads the same synthetic rows over protocol 1 (JSON
+// Lines of text) and protocol 2 (binary batch frames of typed values), and
+// reports rows per second for each: the measurement behind protocol 2's
+// choice of framing (docs/design/contract-v2.md). As above, it asserts only
+// a floor no machine should miss.
+//
+//	ARTIO_PROCESS_ROWS=5000000 go test -run ThroughputV2 -v ./process
+func TestThroughputV2(t *testing.T) {
+	registered(t)
+	n := 300_000
+	if v := os.Getenv("ARTIO_PROCESS_ROWS"); v != "" {
+		n, _ = strconv.Atoi(v)
+	}
+	opts := map[string]string{"rows": strconv.Itoa(n)}
+	v1, err := connect.Lookup("test-synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := drainCount(t, func() (connect.Source, error) {
+		return v1.Open(context.Background(), connect.Config{Kind: "test-synthetic", Options: opts})
+	}, n)
+	v2, err := connectv2.Lookup("test-v2-synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	src, err := v2.Open(context.Background(), connect.Config{Kind: "test-v2-synthetic", Options: opts},
+		connectv2.OpenRequest{Split: connectv2.Split{ID: "all"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	got := 0
+	for {
+		b, err := src.NextBatch(8192)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got += b.Rows
+	}
+	if got != n {
+		t.Fatalf("read %d rows, want %d", got, n)
+	}
+	p2 := float64(got) / time.Since(start).Seconds()
+	t.Logf("%d rows of 5 columns: protocol 1 %.0f rows/s, protocol 2 %.0f rows/s (%.1fx)", n, p1, p2, p2/p1)
+	if p2 < 50_000 {
+		t.Errorf("protocol 2 read %.0f rows/s; something is pathologically slow", p2)
+	}
+}

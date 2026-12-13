@@ -18,6 +18,7 @@ import (
 	"time"
 
 	connect "github.com/xogtatech/artio-connect"
+	"github.com/xogtatech/artio-connect/connectv2"
 )
 
 // Protocol is the major version of the process protocol this package
@@ -37,6 +38,12 @@ type Connector struct {
 
 	// Path is the executable, absolute.
 	Path string
+
+	// V2, when not nil, is the kind's native v2 side, read over process
+	// protocol 2: the executable's describe offered protocol 2 and a v2
+	// entry for the kind. RegisterDir gives it to connectv2.Upgrade, so a v2
+	// platform reads the kind natively; a v1 platform never looks at it.
+	V2 *connectv2.Registration
 }
 
 // describeTimeout bounds `<exe> describe`. It is a few lines of JSON; an
@@ -175,10 +182,25 @@ func describe(path string) ([]Connector, error) {
 			return nil, fmt.Errorf("connector %s lists kind %s twice", path, d.Kind)
 		}
 		seen[d.Kind] = true
-		out2 = append(out2, Connector{Registration: registration(path, d), Path: path})
+		c := Connector{Registration: registration(path, d), Path: path}
+		if d.V2 != nil && speaks(reply.Protocols, Protocol2) {
+			r2 := registration2(path, d, c.Registration)
+			c.V2 = &r2
+		}
+		out2 = append(out2, c)
 	}
 
 	return out2, nil
+}
+
+func speaks(versions []int, v int) bool {
+	for _, x := range versions {
+		if x == v {
+			return true
+		}
+	}
+
+	return false
 }
 
 func registration(path string, d describeEntry) connect.Registration {
@@ -203,6 +225,12 @@ var (
 // registers each kind they provide with connect.Register, so that
 // connect.Lookup finds them beside the connectors compiled into the program.
 // It returns what it registered.
+//
+// A kind whose executable speaks process protocol 2 and gives it a v2 entry
+// also gets its native v2 side (Connector.V2) through connectv2.Upgrade, so
+// that connectv2.Lookup reads it over protocol 2 rather than adapting its v1
+// rows. connect.Lookup is unaffected: a v1 platform reads every kind over
+// protocol 1 exactly as before.
 //
 // It registers all or nothing. A kind already registered — compiled into
 // the program, or provided by an executable an earlier call registered — is
@@ -239,6 +267,11 @@ func RegisterDir(dir string) ([]Connector, error) {
 			return found[:i], fmt.Errorf("connector %q from %s: %w", c.Kind, c.Path, err)
 		}
 		externals[c.Kind] = c.Path
+		if c.V2 != nil {
+			if err := connectv2.Upgrade(*c.V2); err != nil {
+				return found[:i+1], fmt.Errorf("connector %q from %s: %w", c.Kind, c.Path, err)
+			}
+		}
 	}
 
 	return found, nil

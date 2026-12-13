@@ -24,9 +24,16 @@ type external struct {
 // ask for it: the protocol is one request, then the answer. So, unlike a
 // compiled-in connector, an external one is handed the credential whenever
 // the platform has one, whether or not it needs it.
-func (e external) request(ctx context.Context, cfg connect.Config, detail requestDetail) ([]byte, scrubber, error) {
-	req := request{Protocol: Protocol, Kind: e.kind, Location: cfg.Location,
-		Options: cfg.Options, Request: detail}
+//
+// base carries what differs between verbs and versions: the detail of a
+// tables or keys request, and protocol 2's members. Its Protocol is 1 when
+// left zero.
+func (e external) request(ctx context.Context, cfg connect.Config, base request) ([]byte, scrubber, error) {
+	req := base
+	if req.Protocol == 0 {
+		req.Protocol = Protocol
+	}
+	req.Kind, req.Location, req.Options = e.kind, cfg.Location, cfg.Options
 	if req.Options == nil {
 		req.Options = map[string]string{}
 	}
@@ -50,7 +57,7 @@ func (e external) open(ctx context.Context, cfg connect.Config) (connect.Source,
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("connector %s: %w", e.kind, err)
 	}
-	body, scrub, err := e.request(ctx, cfg, requestDetail{})
+	body, scrub, err := e.request(ctx, cfg, request{})
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +99,7 @@ func (e external) tables(ctx context.Context, cfg connect.Config, req connect.Ta
 	var reply struct {
 		Tables *[]wireTable `json:"tables"`
 	}
-	if err := e.call(ctx, cfg, "tables", requestDetail{Schema: req.Schema}, &reply); err != nil {
+	if err := e.call(ctx, cfg, "tables", request{Request: requestDetail{Schema: req.Schema}}, &reply); err != nil {
 		return nil, err
 	}
 	if reply.Tables == nil {
@@ -106,7 +113,7 @@ func (e external) keys(ctx context.Context, cfg connect.Config, req connect.Keys
 	var reply struct {
 		Keys *[]wireKeys `json:"keys"`
 	}
-	if err := e.call(ctx, cfg, "keys", requestDetail{Schema: req.Schema, Tables: req.Tables}, &reply); err != nil {
+	if err := e.call(ctx, cfg, "keys", request{Request: requestDetail{Schema: req.Schema, Tables: req.Tables}}, &reply); err != nil {
 		return nil, err
 	}
 	if reply.Keys == nil {
@@ -116,11 +123,11 @@ func (e external) keys(ctx context.Context, cfg connect.Config, req connect.Keys
 	return fromWireKeys(*reply.Keys), nil
 }
 
-func (e external) call(ctx context.Context, cfg connect.Config, verb string, detail requestDetail, reply any) error {
+func (e external) call(ctx context.Context, cfg connect.Config, verb string, base request, reply any) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("connector %s: %w", e.kind, err)
 	}
-	body, scrub, err := e.request(ctx, cfg, detail)
+	body, scrub, err := e.request(ctx, cfg, base)
 	if err != nil {
 		return err
 	}

@@ -78,6 +78,23 @@ separately — often by different people, from different releases:
 The suite never gets stricter about something the documentation does not
 say. A new rule is a change to the contract and needs a /v2.
 
+## Contract v2 and process protocol 2 (experimental)
+
+Package `connectv2`, package `connectv2/memory` and process protocol 2
+(`PROTOCOL-2.md`) are **experimental**: they are outside this policy and may
+change in a minor release, each change noted in `CHANGELOG.md`, until a
+release note declares them stable. They live in this module rather than
+under a `/v2` module path, and they do not change anything this policy
+covers: package `connect` and process protocol 1 keep every promise above,
+the `process` package's additions are new members only, and a v1 connector or
+platform is never offered protocol 2 — it is negotiated per executable and
+kind through members a v1 reader ignores (`PROTOCOL.md` section 9).
+`docs/design/contract-v2.md` sets out the compatibility guarantees in full.
+
+The registry rule below is met in this form: `connectv2.Register` registers
+with package `connect` as well, and `connectv2.Lookup` reads connectors
+registered with either, so one build has one registry.
+
 ## If there is ever a /v2
 
 A `/v2` module path is a new import path, and a platform built with both would
