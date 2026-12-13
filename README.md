@@ -24,6 +24,15 @@ in their head, and a platform running somebody else's connector should have a
 small surface to be suspicious of. Go 1.22 or newer; no dependencies outside
 the standard library.
 
+**Status:** v1.0.0, stable under semantic versioning — see
+[Versioning and stability](#versioning-and-stability). The contract has been
+implemented by two connectors so far, both written by XogtaTech:
+[artio-hana](https://github.com/xogtatech/artio-hana) (compiled in) and
+[artio-connector-mongodb](https://github.com/xogtatech/artio-connector-mongodb)
+(its own program, over the process protocol). If you write a third and the
+contract gets in your way, open an issue: that is the feedback v1 has not had
+yet, and it shapes what v1 adds.
+
 ## A complete connector
 
 One row per line of the location, in one column. Everything the contract asks
@@ -127,6 +136,38 @@ The suite takes a `TB` interface rather than `*testing.T` so it can itself be
 tested: [`conformance_test.go`](conformance_test.go) hands it connectors
 broken in nineteen realistic ways and asserts that each is caught, for the
 stated reason.
+
+### Running the suite on your own connector
+
+The suite is ordinary Go test code in this module, so a third party runs it
+with nothing but `go test` — no Artio platform, no XogtaTech service:
+
+1. In your connector's module, `go get github.com/xogtatech/artio-connect@v1`.
+2. Write a `_test.go` that builds the fixtures your source needs — a
+   temporary file, a container your test starts, a credential — and calls
+   `connect.VerifyRegistration(t, "<kind>", fixtures...)` (through the
+   registry, which also exercises `Tables` and `Keys`), or
+   `connect.Verify(t, Open, fixtures)` for an `Opener` on its own.
+3. Run `go test -race ./...`. The race detector is what checks the
+   two-readers-at-once case.
+
+Give it at least one fixture with an absent field, one that is empty, and,
+if your connector takes a credential, one that needs it — the sentinel pass
+opens each fixture once with a wrong secret, which against a live server is
+one failed login per fixture.
+
+For a connector that runs as its own program, build the executable into
+`t.TempDir()` in the test, call `process.RegisterDir` on that directory, and
+run `VerifyRegistration` on the kind it registers; the suite then also
+catches a program that dies part way, hangs when stopped, corrupts its
+output or logs its credential.
+[`process/process_test.go`](process/process_test.go)
+(`TestExternalConnectorPassesConformance`) does exactly this.
+
+What the suite does not check: that your values are right for your source
+beyond the fixtures you give it, performance, and anything a connector does
+outside the contract (files, sockets, keeping the credential) — see
+[SECURITY.md](SECURITY.md).
 
 ## How a platform uses connectors
 
@@ -296,13 +337,37 @@ credential, as well as everything it checks in process.
 [`PROTOCOL.md`](PROTOCOL.md) is the protocol, written for implementing either
 side in another language.
 
-## Versioning
+## Versioning and stability
 
-The module version is the contract version. Within v1, `Source` is frozen and
-every exported signature stays; new capability arrives only as optional
-interfaces and optional fields. The process protocol has its own version,
-1, which changes only when the wire does. See [STABILITY.md](STABILITY.md) and
-[CHANGELOG.md](CHANGELOG.md).
+The module follows semantic versioning, and the module version is the
+contract version: there is no separate contract number to declare or check.
+[STABILITY.md](STABILITY.md) is the full policy; in short:
+
+**Breaking — never within v1** (it would need a `/v2` module path that
+bridges to the v1 registry):
+
+- adding a method to `Source`, or changing what one of its three methods
+  means — the text forms, absence, `io.EOF`, sticky errors, cancellation,
+  `Close`;
+- removing or retyping any exported identifier, field or signature;
+- changing a documented text form;
+- making the conformance suite enforce a rule the documentation does not
+  already state;
+- changing process protocol 1 beyond the growth `PROTOCOL.md` section 9
+  allows, or widening what a platform passes to a connector program.
+
+**Allowed in a minor release:** new optional interfaces a `Source` may also
+implement, new optional fields whose zero value means what v1.0.0 did, new
+functions, a text form for a type the list does not yet name, and a stricter
+suite where it was passing a connector that breaks an already-documented
+rule — each such tightening named in [CHANGELOG.md](CHANGELOG.md). Raising
+the Go floor also takes a minor release.
+
+**Patch releases:** bug fixes, error wording, documentation that clarifies
+without changing meaning.
+
+A connector written against v1.0.0 compiles and behaves correctly against
+every later v1 release without being touched.
 
 ## Licence
 
