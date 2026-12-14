@@ -229,6 +229,7 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 		f, err := os.CreateTemp("", "probe-")
 		if err == nil {
 			f.Close()
+			_ = os.Remove(f.Name())
 		}
 		add("write_tmp", err)
 	}
