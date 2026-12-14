@@ -71,7 +71,27 @@ var validKind = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 //
 // A directory that does not exist holds no connectors: a platform with none
 // installed has not made it. Any other failure to read it is an error.
+//
+// How the executables are run — signatures, the sandbox — is OptionsFromEnv's;
+// a variable it cannot read is an error, and nothing is run.
 func Load(dir string) ([]Connector, error) {
+	opts, err := OptionsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+
+	return LoadWith(dir, opts)
+}
+
+// LoadWith is Load with the options given rather than read from the
+// environment.
+//
+// With trusted keys, a candidate without a valid signature by one of them is
+// an error before it is executed — not even asked to describe itself — and is
+// not among the connectors returned. Each
+// executable's sandbox is planned here, and a line saying what it gets is
+// written to the platform's log.
+func LoadWith(dir string, opts Options) ([]Connector, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -105,7 +125,12 @@ func Load(dir string) ([]Connector, error) {
 			errs = append(errs, err)
 			continue
 		}
-		conns, err := describe(path)
+		x, err := prepare(path, opts)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		conns, err := describe(x)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -146,11 +171,12 @@ func checkExecutable(path string) error {
 
 // describe runs `<exe> describe` and makes a Registration of each kind it
 // reports.
-func describe(path string) ([]Connector, error) {
+func describe(x *executable) ([]Connector, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
+	path := x.path
 	name := filepath.Base(path)
-	out, err := runOnce(ctx, path, "describe", name, nil, scrubber{})
+	out, err := runOnce(ctx, x, "describe", name, nil, scrubber{})
 	if err != nil {
 		return nil, fmt.Errorf("connector %s: describe: %w", path, err)
 	}
@@ -182,9 +208,9 @@ func describe(path string) ([]Connector, error) {
 			return nil, fmt.Errorf("connector %s lists kind %s twice", path, d.Kind)
 		}
 		seen[d.Kind] = true
-		c := Connector{Registration: registration(path, d), Path: path}
+		c := Connector{Registration: registration(x, d), Path: path}
 		if d.V2 != nil && speaks(reply.Protocols, Protocol2) {
-			r2 := registration2(path, d, c.Registration)
+			r2 := registration2(x, d, c.Registration)
 			c.V2 = &r2
 		}
 		out2 = append(out2, c)
@@ -203,8 +229,8 @@ func speaks(versions []int, v int) bool {
 	return false
 }
 
-func registration(path string, d describeEntry) connect.Registration {
-	e := external{path: path, kind: d.Kind}
+func registration(x *executable, d describeEntry) connect.Registration {
+	e := external{x: x, kind: d.Kind}
 	r := connect.Registration{Kind: d.Kind, Describe: d.Describe, Open: e.open}
 	if d.Tables {
 		r.Tables = e.tables
@@ -236,8 +262,21 @@ var (
 // the program, or provided by an executable an earlier call registered — is
 // an error naming both, and so is anything Load refuses; in either case
 // nothing from dir is registered. Call it once at startup.
+//
+// Signatures and the sandbox are as Load's: OptionsFromEnv.
 func RegisterDir(dir string) ([]Connector, error) {
-	found, err := Load(dir)
+	opts, err := OptionsFromEnv()
+	if err != nil {
+		return nil, err
+	}
+
+	return RegisterDirWith(dir, opts)
+}
+
+// RegisterDirWith is RegisterDir with the options given rather than read
+// from the environment.
+func RegisterDirWith(dir string, opts Options) ([]Connector, error) {
+	found, err := LoadWith(dir, opts)
 	if err != nil {
 		return nil, err
 	}

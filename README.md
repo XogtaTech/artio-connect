@@ -21,8 +21,9 @@ type Source interface {
 
 The smallness is deliberate: a connector author should hold the whole contract
 in their head, and a platform running somebody else's connector should have a
-small surface to be suspicious of. Go 1.22 or newer; no dependencies outside
-the standard library.
+small surface to be suspicious of. Go 1.22 or newer. The contract (`connect`,
+`connectv2`) depends on the standard library only; the `process` package also
+uses `golang.org/x/sys` for its Linux sandbox.
 
 **Status:** v1.0.0, stable under semantic versioning — see
 [Versioning and stability](#versioning-and-stability). The contract has been
@@ -328,12 +329,79 @@ seconds later if it is still running. On Windows the stop is the kill.
 
 ```go
 if _, err := process.RegisterDir(dir); err != nil {
-    return err // a broken executable, or a kind registered twice
+    return err // a broken or refused executable, or a kind registered twice
 }
 ```
 
+`RegisterDir` reads the signature and sandbox settings below from the
+environment (`process.OptionsFromEnv`); `RegisterDirWith` takes them as
+`process.Options`.
+
 after which `connect.Lookup` finds the external kinds beside the compiled-in
 ones, and their Sources keep the contract whatever the program does.
+
+### Signatures and the sandbox
+
+A platform that runs a connector program it did not build should know who
+built it, and limit what it can do. `process` does both; the design, and
+what it deliberately does not do, is
+[`docs/design/connector-trust.md`](docs/design/connector-trust.md).
+
+**Signatures (every OS).** A publisher, or an operator for their own builds,
+signs a small manifest — the connector's name and version, the executable's
+SHA-256, and the network it needs — with an Ed25519 key, using
+[`cmd/artio-connect-sign`](cmd/artio-connect-sign/):
+
+```sh
+go run github.com/xogtatech/artio-connect/cmd/artio-connect-sign@latest keygen -out ./mykey
+artio-connect-sign sign -key mykey.key -version 0.3.0 \
+    -network tcp-ports -tcp-port 27017 artio-connector-mongodb   # writes artio-connector-mongodb.sig
+artio-connect-sign verify -keys mykey.pub artio-connector-mongodb
+```
+
+Install the `.sig` next to the executable. A platform with
+`ARTIO_CONNECTORS_TRUSTED_KEYS` set (a file of public keys, or a directory of
+`*.pub` files) **refuses** a connector that is unsigned, signed by another
+key, altered after signing, or whose manifest names another connector or
+another file — before running it at all — and checks the file's digest again
+before each run. Without that variable nothing is checked, as before, and the
+platform says so once.
+
+**Sandbox (Linux only).** By default each run of a connector is confined by
+whatever of the following the kernel offers, and the platform logs one line
+per connector saying exactly what was applied:
+
+- **Landlock** (kernel 5.13+): the connector reads and executes only its own
+  directory and the system's program and library directories; reads only
+  the name-resolution, certificate and time-zone files under `/etc`, its own
+  `/proc/self`, and paths listed in `ARTIO_CONNECTORS_SANDBOX_READ`; and
+  writes only to a private temporary directory, which is also its `HOME`,
+  `TMPDIR` and working directory. Not another process's `/proc` entry.
+- **Network, by port only** (Landlock ABI 4, kernel 6.7+): if a *signed*
+  manifest says `none` or `tcp-ports`, TCP connections go only to those
+  ports. Not hosts, and not UDP. An unsigned connector's network is not
+  restricted.
+- **seccomp, as a deny-list** (amd64, arm64): `ptrace`, `process_vm_*`,
+  mounting, namespaces, `bpf`, kernel modules, keyrings, `io_uring` and other
+  calls that reach into another process or the kernel fail. Everything else
+  is allowed; this is not a full syscall sandbox.
+- **no_new_privs**, **no core dumps**.
+
+`ARTIO_CONNECTORS_SANDBOX=strict` refuses to run a connector unless Landlock
+and seccomp both apply (and Landlock's network rules, for a manifest that
+restricts the network); `=off` turns the sandbox off.
+
+**On macOS, Windows and the BSDs there is no sandbox**: signatures are
+checked, the environment is minimal and the credential travels on stdin, and
+that is all. There, and for `#!` script connectors, the digest check and the
+run are separate steps, so keep the connectors directory writable only by
+the platform's account.
+
+**Writing a connector that runs sandboxed.** Read files only from paths the
+operator grants (`ARTIO_CONNECTORS_SANDBOX_READ`), write only under
+`TMPDIR`, and if you sign with `tcp-ports`, list every port you connect to
+(DNS over UDP keeps working). A Go, C or Python program that does this needs
+nothing else.
 
 **Testing.** `Verify` and `VerifyRegistration` work unchanged on a kind
 `RegisterDir` registered. Build the program into a temporary directory in

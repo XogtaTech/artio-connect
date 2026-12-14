@@ -1,8 +1,8 @@
 # Runs on GitHub (xogtatech/artio-connect) on every push and pull request.
 # ci/check.sh is the gate; this workflow runs it.
 #
-# Siblings: none. The module has no dependencies outside the standard
-# library and go.mod has no replace directive.
+# Siblings: none. The module's only dependency is golang.org/x/sys, and
+# go.mod has no replace directive.
 
 name: ci
 
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ matrix.go }}
-          # No go.sum: there are no dependencies to cache.
+          # One small dependency (golang.org/x/sys); not worth a cache.
           cache: false
 
       - name: ci/check.sh
@@ -48,3 +48,15 @@ jobs:
           # on the floor job that is an old release whose fixes users get by
           # upgrading Go, not this module. The stable job scans.
           GOVULNCHECK: ${{ matrix.go == 'stable' && 'run' || 'skip' }}
+          # The sandbox's denial tests fail, rather than skip, on a runner
+          # whose kernel cannot apply Landlock (with network rules) and
+          # seccomp: a skipped denial test proves nothing.
+          ARTIO_REQUIRE_SANDBOX: "1"
+
+      # The same denial tests, verbose, so the log shows what each probe got
+      # with the sandbox off and on, and the line the platform logs.
+      - name: sandbox denial evidence
+        run: go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCP' -count=1 -v
+        env:
+          GOTOOLCHAIN: local
+          ARTIO_REQUIRE_SANDBOX: "1"

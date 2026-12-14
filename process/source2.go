@@ -18,8 +18,8 @@ import (
 // registration2 is the v2 side of a kind an executable offers over
 // protocol 2: Plan and Open run the executable, Tables and Keys are the v1
 // ones (their replies are the same in both versions).
-func registration2(path string, d describeEntry, v1 connect.Registration) connectv2.Registration {
-	e := external{path: path, kind: d.Kind}
+func registration2(x *executable, d describeEntry, v1 connect.Registration) connectv2.Registration {
+	e := external{x: x, kind: d.Kind}
 	r := connectv2.Registration{
 		Kind:         d.Kind,
 		Describe:     d.Describe,
@@ -59,10 +59,10 @@ func (e external) open2(ctx context.Context, cfg connect.Config, req connectv2.O
 	if err != nil {
 		return nil, err
 	}
-	c, err := start(ctx, e.path, "open", e.kind, body, scrub)
+	c, err := start(ctx, e.x, "open", e.kind, body, scrub)
 	if err != nil {
 		clear(body)
-		return nil, fmt.Errorf("connector %s: starting %s: %w", e.kind, e.path, err)
+		return nil, fmt.Errorf("connector %s: starting %s: %w", e.kind, e.x.path, err)
 	}
 	s := &stream2{s: &source{kind: e.kind, ctx: ctx, c: c, scrub: scrub, in: bufio.NewReaderSize(c.stdout, 1<<20)}}
 

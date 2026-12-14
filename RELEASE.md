@@ -11,8 +11,9 @@ GOTOOLCHAIN=go1.22.0 go test ./...   # the oldest supported toolchain, which CI 
 
 Before tagging:
 
-1. `go.mod` has no `replace` and no `require`: the module depends on the
-   standard library only, so there is no `go.sum`.
+1. `go.mod` has no `replace`, and requires nothing but `golang.org/x/sys`
+   (the process package's Linux sandbox); the contract packages import the
+   standard library only.
 2. Review the exported API (`go doc -all ./...`) against `STABILITY.md`.
    Within v1 a change that breaks a connector written against an earlier v1
    is not allowed; anything new is an optional interface, field or function.
