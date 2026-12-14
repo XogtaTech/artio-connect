@@ -225,7 +225,10 @@ func TestOptionsFromEnv(t *testing.T) {
 	_ = os.WriteFile(keys, []byte(pub.String()+"\n"), 0o644)
 	t.Setenv(TrustedKeysEnv, keys)
 	t.Setenv(SandboxEnv, "strict")
-	t.Setenv(SandboxReadEnv, "/etc/ssl/ca.pem"+string(os.PathListSeparator)+"/srv/certs")
+	// Absolute paths in this OS's own form: "/etc/ssl" has no drive letter,
+	// so it is not absolute on Windows.
+	ca, certs := filepath.Join(t.TempDir(), "ca.pem"), t.TempDir()
+	t.Setenv(SandboxReadEnv, ca+string(os.PathListSeparator)+certs)
 	o, err := OptionsFromEnv()
 	if err != nil {
 		t.Fatal(err)

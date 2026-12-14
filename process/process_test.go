@@ -231,6 +231,12 @@ func TestConformanceCatchesBrokenExecutables(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.kind, func(t *testing.T) {
+			if c.kind == "test-hang" && runtime.GOOS == "windows" {
+				// On Windows the stop is the kill (signal_windows.go): a
+				// connector that ignores cancellation is ended at once, so
+				// there is no hang left for the suite to catch.
+				t.Skip("on Windows a cancelled connector is killed, not asked to stop")
+			}
 			t.Parallel()
 			f := fixture("four rows", c.kind, "id", three, nil)
 			f.Config.Credential = secretCredential

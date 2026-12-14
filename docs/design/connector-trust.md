@@ -64,6 +64,8 @@ The `.sig` name has a dot in it, so the loader, which only considers
   The key id is the first 8 bytes of SHA-256 of the key, in hex.
 - Secret key: `artio-ed25519-secret <base64 of the 32-byte seed>`, written
   mode 0600; the signing tool refuses one that group or others can read.
+  On Windows there are no mode bits and that check is not made: keep the key
+  in a directory only its owner can read, such as the user's profile.
 - `ARTIO_CONNECTORS_TRUSTED_KEYS` names a file of public-key lines, or a
   directory whose `*.pub` files are read. Blank lines and `#` comments are
   allowed.
