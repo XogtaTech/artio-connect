@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +36,7 @@ func main() {
 	reg("test-slow", "one row, then waits for cancellation", openSlow)
 	reg("test-env", "reports what it was started with", openEnv)
 	reg("test-synthetic", "options.rows synthetic rows, for throughput", openSynthetic)
+	reg("test-probe", "tries what a sandbox should forbid, and reports what happened", openProbe)
 	registerV2()
 	process.Serve()
 }
@@ -194,6 +197,64 @@ func openEnv(ctx context.Context, cfg connect.Config) (connect.Source, error) {
 }
 
 func ptr(s string) *string { return &s }
+
+// openProbe tries each thing its options name and reports, as rows of
+// (probe, result), "ok" or the error. The sandbox tests read them.
+//
+//	read=PATH        read a file
+//	write=PATH       create a file
+//	write_tmp=1      create a file in its own TMPDIR
+//	connect=A,B      TCP connect to each host:port
+//	environ=PID      read /proc/PID/environ
+//	exec=PATH        run a program
+//	ptrace_child=1   start a child (sleep) and ptrace-attach to it
+func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) {
+	var out [][]*string
+	add := func(name string, err error) {
+		result := "ok"
+		if err != nil {
+			result = err.Error()
+		}
+		out = append(out, []*string{ptr(name), ptr(result)})
+	}
+	o := cfg.Options
+	if p := o["read"]; p != "" {
+		_, err := os.ReadFile(p)
+		add("read", err)
+	}
+	if p := o["write"]; p != "" {
+		add("write", os.WriteFile(p, []byte("x"), 0o600))
+	}
+	if o["write_tmp"] != "" {
+		f, err := os.CreateTemp("", "probe-")
+		if err == nil {
+			f.Close()
+			_ = os.Remove(f.Name())
+		}
+		add("write_tmp", err)
+	}
+	if list := o["connect"]; list != "" {
+		for _, addr := range strings.Split(list, ",") {
+			c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+			if err == nil {
+				c.Close()
+			}
+			add("connect "+addr, err)
+		}
+	}
+	if pid := o["environ"]; pid != "" {
+		_, err := os.ReadFile("/proc/" + pid + "/environ")
+		add("environ", err)
+	}
+	if p := o["exec"]; p != "" {
+		add("exec", exec.Command(p).Run())
+	}
+	if o["ptrace_child"] != "" {
+		add("ptrace", ptraceChild())
+	}
+
+	return &rows{ctx: ctx, cols: []string{"probe", "result"}, rows: out}, nil
+}
 
 // openSynthetic produces options.rows rows of five columns, for measuring
 // what the protocol costs.

@@ -3,6 +3,41 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+### Added — connector signatures and a Linux sandbox
+
+Closes "connector sandbox/signing absent". Design:
+`docs/design/connector-trust.md`.
+
+- **`trust`**, a new package: Ed25519 signatures over a small manifest (the
+  connector's name, version, the executable's SHA-256, and the network it
+  needs). Standard library only.
+- **`cmd/artio-connect-sign`**: `keygen`, `sign` and `verify`.
+- **`process` verifies signatures** when `ARTIO_CONNECTORS_TRUSTED_KEYS` is
+  set: an unsigned connector, one signed by an untrusted key, altered after
+  signing, or whose manifest names another connector or file is refused
+  before it is run, and the digest is checked again before every run. With
+  the variable unset, behaviour is as before, with one warning per process.
+- **`process` runs connectors in a sandbox on Linux**, by default where the
+  kernel supports it: Landlock filesystem rules (and TCP connect by port for
+  a signed manifest that asks), a seccomp deny-list, `no_new_privs`, no core
+  dumps, and `HOME`/`TMPDIR` pointed at the run's private directory. The
+  platform re-executes itself as the launcher (`/proc/self/exe`, recognised
+  by this package's `init`). `ARTIO_CONNECTORS_SANDBOX=strict` refuses to run
+  without it, `=off` disables it, and `ARTIO_CONNECTORS_SANDBOX_READ` grants
+  extra read-only paths. Other OSes: signatures only.
+- `process.Options`, `OptionsFromEnv`, `LoadWith` and `RegisterDirWith`.
+  `Load` and `RegisterDir` read the options from the environment.
+
+### Changed
+
+- The module now requires `golang.org/x/sys` (for the sandbox). The contract
+  packages still depend on the standard library only.
+- **A connector that reads files outside its own directory now needs them
+  granted on Linux** (`ARTIO_CONNECTORS_SANDBOX_READ`), or the sandbox off. A
+  connector that writes outside `TMPDIR` is denied.
+
 ## v1.1.1
 
 ### Fixed

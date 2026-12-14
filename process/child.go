@@ -56,15 +56,23 @@ type child struct {
 // exited within grace.
 //
 // The environment is childEnv's, never the platform's own, and the working
-// directory is an empty temporary one of its own. The request — which may
+// directory is an empty temporary one of its own. On Linux it runs in the
+// sandbox the executable's plan describes (sandbox_linux.go), and an
+// executable whose signature was verified is checked again before every run. The request — which may
 // carry the credential — goes on stdin only: argv is readable by every user
 // of the machine through ps, and a process's environment by anyone who can
 // read /proc/<pid>/environ or ask for a crash dump.
-func start(ctx context.Context, path, verb, logName string, req []byte, scrub scrubber) (*child, error) {
+func start(ctx context.Context, x *executable, verb, logName string, req []byte, scrub scrubber) (*child, error) {
 	dir, err := os.MkdirTemp("", "artio-connector-")
 	if err != nil {
 		return nil, err
 	}
+	cmd, started, err := x.command(verb, dir, platformEnv())
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return nil, err
+	}
+	defer started()
 	r, w, err := os.Pipe()
 	if err != nil {
 		_ = os.RemoveAll(dir)
@@ -72,8 +80,7 @@ func start(ctx context.Context, path, verb, logName string, req []byte, scrub sc
 	}
 	c := &child{stdout: r, dir: dir, req: req, reaped: make(chan struct{}), grace: grace,
 		logs: newLogWriter("connector "+logName+": ", scrub)}
-	c.cmd = exec.Command(path, verb)
-	c.cmd.Env = platformEnv()
+	c.cmd = cmd
 	c.cmd.Dir = dir
 	c.cmd.Stdin = bytes.NewReader(req)
 	c.cmd.Stdout = w
@@ -187,11 +194,11 @@ const leakNote = "the connector wrote its credential to its log (removed before 
 // not enough when the output carries an error: the protocol asks for both,
 // and a platform that trusted either alone would take a crash part way
 // through printing for an answer.
-func runOnce(ctx context.Context, path, verb, logName string, req []byte, scrub scrubber) ([]byte, error) {
+func runOnce(ctx context.Context, x *executable, verb, logName string, req []byte, scrub scrubber) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	c, err := start(ctx, path, verb, logName, req, scrub)
+	c, err := start(ctx, x, verb, logName, req, scrub)
 	if err != nil {
 		return nil, err
 	}

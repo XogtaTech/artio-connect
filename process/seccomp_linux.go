@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package process
+
+import (
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+// The seccomp filter is a deny-list: every syscall not named here is
+// allowed. Its job is to take away the calls that let one process reach
+// into another (ptrace, process_vm_*, pidfd_getfd), into the kernel
+// (modules, kexec, bpf, perf, keyrings, io_uring), or out of its view of the
+// filesystem (mount and the new mount API, namespaces, chroot,
+// open_by_handle_at). It is not a sandbox on its own; Landlock is what limits
+// the filesystem and the network.
+//
+// Denied calls fail with EPERM, except clone3, which fails with ENOSYS so
+// that a C library falls back to clone, whose flags the filter can read:
+// clone with a namespace flag fails with EPERM. A syscall made through
+// another ABI than the platform's (i386 or x32 on amd64) kills the process.
+
+const (
+	retAllow = unix.SECCOMP_RET_ALLOW
+	retKill  = unix.SECCOMP_RET_KILL_PROCESS
+	retEPERM = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+	retNOSYS = unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)
+
+	// namespaceFlags are the clone flags that make a namespace.
+	namespaceFlags = unix.CLONE_NEWNS | unix.CLONE_NEWCGROUP | unix.CLONE_NEWUTS | unix.CLONE_NEWIPC |
+		unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWTIME
+
+	// seccomp_data offsets: int nr; u32 arch; u64 ip; u64 args[6].
+	offNR   = 0
+	offArch = 4
+	offArg0 = 16 // the low 32 bits of args[0] on a little-endian machine
+	x32Flag = 0x40000000
+)
+
+func seccompFilter() []unix.SockFilter {
+	var f []unix.SockFilter
+	stmt := func(code uint16, k uint32) { f = append(f, unix.SockFilter{Code: code, K: k}) }
+	jeq := func(k uint32, jt, jf uint8) {
+		f = append(f, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JEQ | unix.BPF_K, K: k, Jt: jt, Jf: jf})
+	}
+	load := func(off uint32) { stmt(unix.BPF_LD|unix.BPF_W|unix.BPF_ABS, off) }
+	ret := func(k uint32) { stmt(unix.BPF_RET|unix.BPF_K, k) }
+
+	load(offArch)
+	jeq(auditArch, 1, 0)
+	ret(retKill)
+	load(offNR)
+	if checkX32 {
+		f = append(f, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, K: x32Flag, Jt: 0, Jf: 1})
+		ret(retKill)
+	}
+	for _, nr := range deniedSyscalls() {
+		jeq(nr, 0, 1)
+		ret(retEPERM)
+	}
+	jeq(sysClone3, 0, 1)
+	ret(retNOSYS)
+	jeq(sysClone, 0, 3)
+	load(offArg0)
+	f = append(f, unix.SockFilter{Code: unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, K: namespaceFlags, Jt: 0, Jf: 1})
+	ret(retEPERM)
+	ret(retAllow)
+
+	return f
+}
+
+// applySeccomp installs the filter on the calling thread. no_new_privs must
+// already be set.
+func applySeccomp() error {
+	f := seccompFilter()
+	prog := unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]}
+
+	return unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0)
+}

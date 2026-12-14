@@ -67,6 +67,19 @@
 // escaped form; a connector whose log carried the credential has broken the
 // contract, and its read fails.
 //
+// # Signatures and the sandbox
+//
+// With trusted keys (Options.TrustedKeys, or ARTIO_CONNECTORS_TRUSTED_KEYS
+// through OptionsFromEnv), an executable runs only with a valid signature by
+// one of them over a manifest naming it and its SHA-256 (package trust); one
+// without is refused before it is run, and the digest is checked again before
+// every run. On Linux each run is confined by Landlock, a seccomp deny-list,
+// no_new_privs and no core dumps, as far as the kernel allows, and the line
+// logged at load says what was applied; Options.Sandbox turns it off or makes
+// it strict. The platform re-executes itself to apply it, which this
+// package's init handles. Other operating systems get signatures only. See
+// docs/design/connector-trust.md.
+//
 // PROTOCOL.md in the module is the normative description of the protocol,
 // for anyone implementing it in another language.
 //

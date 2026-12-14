@@ -35,6 +35,10 @@ cat <<'GAPS'
     (connectv2/memory). Each suite's strength is measured against connectors
     broken on purpose in its conformance_test.go; a way of breaking one that
     nobody has thought of yet passes until it is added.
+  - The connector sandbox on anything but this runner's Linux kernel and
+    architecture. It is Linux only; the tests prove its denials here (and
+    fail rather than skip when ARTIO_REQUIRE_SANDBOX is set). Older kernels
+    get less of it, which the platform logs; strict mode refuses them.
   - Windows. The process package builds and vets for it, but CI runs on
     Linux only and the protocol tests written as shell scripts are Unix
     only; on Windows stopping a connector is a kill, so a connector that

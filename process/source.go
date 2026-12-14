@@ -16,7 +16,8 @@ import (
 // external is one kind an executable provides; its methods are the
 // Registration's Open, Tables and Keys.
 type external struct {
-	path, kind string
+	x    *executable
+	kind string
 }
 
 // request builds the stdin request for cfg. The credential is resolved here,
@@ -61,10 +62,10 @@ func (e external) open(ctx context.Context, cfg connect.Config) (connect.Source,
 	if err != nil {
 		return nil, err
 	}
-	c, err := start(ctx, e.path, "open", e.kind, body, scrub)
+	c, err := start(ctx, e.x, "open", e.kind, body, scrub)
 	if err != nil {
 		clear(body)
-		return nil, fmt.Errorf("connector %s: starting %s: %w", e.kind, e.path, err)
+		return nil, fmt.Errorf("connector %s: starting %s: %w", e.kind, e.x.path, err)
 	}
 	s := &source{kind: e.kind, ctx: ctx, c: c, scrub: scrub, in: bufio.NewReaderSize(c.stdout, 1<<20)}
 
@@ -131,7 +132,7 @@ func (e external) call(ctx context.Context, cfg connect.Config, verb string, bas
 	if err != nil {
 		return err
 	}
-	out, err := runOnce(ctx, e.path, verb, e.kind, body, scrub)
+	out, err := runOnce(ctx, e.x, verb, e.kind, body, scrub)
 	clear(body) // runOnce has reaped the connector; this is for a start that failed
 	if err != nil {
 		msg, _ := scrub.scrub(err.Error())

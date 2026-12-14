@@ -23,8 +23,8 @@ There is no bug bounty.
 
 ## What counts here
 
-This package is small and has no dependencies, so its own attack surface is
-close to nothing. The security-relevant part is what it makes *other* people's
+This package is small, and depends on nothing but the standard library and
+`golang.org/x/sys`, so its own attack surface is close to nothing. The security-relevant part is what it makes *other* people's
 code do, and what platforms believe when it says a connector conforms.
 
 - **A conformance rule that passes a connector it should refuse.** The suite
@@ -46,10 +46,39 @@ part is ours and we want to hear.
 
 ## What the contract does not do
 
-A connector is not sandboxed. It is Go code compiled into the platform's
-process, it is handed a resolved credential, and it sees every row. Nothing in
-this package stops a connector reading the filesystem, opening sockets, or
+A connector compiled into the platform is not sandboxed. It is Go code in the
+platform's process, it is handed a resolved credential, and it sees every row.
+Nothing in this package stops it reading the filesystem, opening sockets, or
 keeping the credential after `Close`; the contract states the obligations and
-the suite checks the ones that can be checked from outside. A platform that
-runs connectors it did not write should review them as it would any other
-dependency, or run them in a separate process.
+the suite checks the ones that can be checked from outside. Review it as you
+would any other dependency.
+
+A connector run as its own program (`process`) can be held to more:
+
+- **Signatures**, on every OS, when the platform trusts keys
+  (`ARTIO_CONNECTORS_TRUSTED_KEYS`): an unsigned, re-signed, altered or
+  renamed executable is refused before it runs.
+- **A sandbox on Linux** — Landlock filesystem rules, TCP connect limited by
+  port when a signed manifest asks, a seccomp **deny-list**, `no_new_privs`,
+  no core dumps. It is on by default where the kernel has it, and logs what
+  it applied.
+
+What that still leaves, stated plainly so nobody relies on more:
+
+- No sandbox at all on macOS, Windows or the BSDs.
+- The seccomp filter is a deny-list, not an allow-list. Network limits are by
+  TCP port, never by host, and UDP is not limited; an unsigned connector's
+  network is not limited at all.
+- On kernels whose Landlock cannot handle Unix sockets by path, a connector
+  can connect to any socket the account can reach (a Docker socket, say).
+- The sandbox does not hide the credential from the connector, which needs
+  it; a connector can send it, and the rows, to any host on an allowed port.
+- No memory or CPU limits.
+- No revocation beyond removing a key from the trusted file.
+
+A way around any of the enforced parts — a connector that reads outside its
+grant, connects to a port its manifest does not list, runs with a forged or
+stale signature, or escapes the seccomp filter on a supported architecture —
+is in scope here.
+
+See [`docs/design/connector-trust.md`](docs/design/connector-trust.md).
