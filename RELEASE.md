@@ -6,7 +6,7 @@ In the checkout that will be tagged:
 
 ```sh
 CI=1 sh ci/check.sh       # gofmt, vet, build, race tests, mod verify, govulncheck
-GOTOOLCHAIN=go1.22.0 go test ./...   # the oldest supported toolchain, which CI also runs
+GOTOOLCHAIN=go1.25.0 go test ./...   # the oldest supported toolchain, which CI also runs
 ```
 
 Before tagging:

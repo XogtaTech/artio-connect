@@ -21,7 +21,7 @@ type Source interface {
 
 The smallness is deliberate: a connector author should hold the whole contract
 in their head, and a platform running somebody else's connector should have a
-small surface to be suspicious of. Go 1.22 or newer. The contract (`connect`,
+small surface to be suspicious of. Go 1.25 or newer. The contract (`connect`,
 `connectv2`) depends on the standard library only; the `process` package also
 uses `golang.org/x/sys` for its Linux sandbox.
 

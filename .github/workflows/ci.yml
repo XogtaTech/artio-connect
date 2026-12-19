@@ -32,7 +32,7 @@ jobs:
       matrix:
         # The floor go.mod promises, and the newest release. STABILITY.md
         # says which versions are supported; this is where it is held to it.
-        go: ["1.22.x", "stable"]
+        go: ["1.25.x", "stable"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go: ["1.22.x", "stable"]
+        go: ["1.25.x", "stable"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
