@@ -3,6 +3,16 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+### Changed — Go 1.25 floor, golang.org/x/sys v0.47.0
+
+- `golang.org/x/sys` moves from v0.30.0 to v0.47.0, clearing CVE-2026-39824
+  (fixed in v0.44.0). The first fixed release declares `go 1.25.0`, so the
+  module's Go floor rises from 1.22 to 1.25, as `STABILITY.md` allows in a
+  minor release. Go 1.22 through 1.24 are no longer supported by the Go team.
+  CI's floor job now runs Go 1.25.
+
 ## v1.2.0
 
 ### Added — connector signatures and a Linux sandbox
