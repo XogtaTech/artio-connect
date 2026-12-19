@@ -106,8 +106,8 @@ the boundary. Until that bridge exists and is tested, there is no v2.
 
 ## Supported Go versions
 
-v1.0.0 through v1.2.0 require Go 1.22 or newer; the next minor release
-requires Go 1.25 or newer. CI runs the floor and the newest stable
+v1.0.0 through v1.2.0 require Go 1.22 or newer; v1.3.0 and later
+require Go 1.25 or newer. CI runs the floor and the newest stable
 release. The floor follows the oldest Go release the Go team still supports
 where practical; raising it requires a minor release and a note in
 `CHANGELOG.md`, never a patch.
