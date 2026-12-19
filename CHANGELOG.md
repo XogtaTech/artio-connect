@@ -3,7 +3,7 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
-## Unreleased
+## v1.3.0
 
 ### Changed — Go 1.25 floor, golang.org/x/sys v0.47.0
 
