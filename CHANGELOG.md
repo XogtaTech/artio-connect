@@ -5,6 +5,26 @@ makes the conformance suite stricter names the rule it now enforces.
 
 ## Unreleased
 
+### Security — a verified connector runs the bytes that were checked
+
+A connector's SHA-256 was checked again before each run, but outside the
+Linux sandbox, and for `#!` scripts everywhere, the program was then run by
+path: someone who could write the connectors directory could replace the
+file between the check and the exec. Now what runs is exactly the verified
+bytes (`docs/design/connector-trust.md` section 2):
+
+- Linux programs run from the descriptor they were hashed through, with the
+  sandbox on (`execveat`, as before) or off (`/proc/self/fd/3`).
+- On macOS, Windows and the BSDs the program is copied into the run's
+  private 0700 directory, the copy is hashed, and the copy is run.
+- A signed `#!` script's interpreter is read from its signed first line and
+  resolved to an absolute path at load (`#!/usr/bin/env NAME` is resolved on
+  the connectors' `PATH`); each run gives that interpreter a verified copy of
+  the script. A signed script whose interpreter cannot be resolved is
+  refused at load. The log line names the interpreter.
+- Behaviour without trusted keys is unchanged: nothing is verified, and the
+  path is run.
+
 ### Added — declared read consistency in contract v2
 
 A resume token says where a split carries on, not which state of the source

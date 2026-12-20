@@ -57,7 +57,10 @@ A connector run as its own program (`process`) can be held to more:
 
 - **Signatures**, on every OS, when the platform trusts keys
   (`ARTIO_CONNECTORS_TRUSTED_KEYS`): an unsigned, re-signed, altered or
-  renamed executable is refused before it runs.
+  renamed executable is refused before it runs, and what runs is exactly
+  the bytes that were checked (the verified descriptor on Linux, a verified
+  private copy elsewhere; a `#!` script as a verified copy under its pinned
+  interpreter), so swapping the file after the check changes nothing.
 - **A sandbox on Linux** — Landlock filesystem rules, TCP connect limited by
   port when a signed manifest asks, a seccomp **deny-list**, `no_new_privs`,
   no core dumps. It is on by default where the kernel has it, and logs what

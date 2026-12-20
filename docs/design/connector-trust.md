@@ -90,12 +90,33 @@ The `.sig` name has a dot in it, so the loader, which only considers
   it is set, the unsigned warning is not printed: the operator has pinned
   every digest.
 - The digest is checked again each time the executable is run, not only at
-  load. On Linux with the sandbox on, the file that was hashed is the file
-  that is executed (it is passed to the launcher as an open descriptor and
-  run with `execveat`), so swapping the file after the check does not work.
-  Elsewhere, and for `#!` scripts, the program is run by path after the
-  check, and a writer of the directory could race the two: the directory
-  and the files in it must stay writable only by the platform's account.
+  load, and what runs is exactly the bytes that were hashed, never whatever
+  the path names a moment later:
+  - **Programs on Linux** are hashed through an open descriptor, and that
+    descriptor is executed: with `execveat` by the sandbox launcher, or as
+    `/proc/self/fd/3` with the sandbox off. Replacing or renaming the file
+    after the check changes nothing. The descriptor is the file itself, so
+    its contents are only as safe as its own write permission: keep the
+    connectors, like the directory, writable only by the platform's account.
+  - **Programs on macOS, Windows and the BSDs**, which cannot execute an
+    open file, are copied into the run's private directory (mode 0700,
+    created by the platform and removed when the run ends), the copy is
+    hashed, and the copy is executed. Neither replacing the file nor
+    rewriting it in place reaches the run.
+  - **`#!` scripts** (any OS but Windows): the verified bytes are the
+    script, `#!` line included. That line is read from the bytes that were
+    hashed and resolved once, at load: the interpreter must be an absolute
+    path to an executable, and at most one argument follows it, as Linux
+    reads the line. `#!/usr/bin/env NAME` is resolved to NAME's absolute
+    path on the `PATH` connectors are given (relative entries skipped) and
+    that program is run directly; an `env` line with options is left to
+    `env`. Each run copies the script into the run's private directory as
+    above, checks the copy, and runs the pinned interpreter on the copy, as
+    `<interpreter> [<argument>] <copy> <verb>`. A script is therefore one
+    self-contained file: files beside it are not covered by its signature,
+    and `$0` is the copy. The interpreter is the system's own program and
+    is not signed; the log line names it. A signed script whose interpreter
+    cannot be resolved is refused at load and never run.
 
 ### The signing tool
 
@@ -233,9 +254,11 @@ when it loads a connector is what every run of it gets.
 
 ## 4. What this does not do
 
-- It does not make an untrusted connectors directory safe on its own: on
-  macOS, Windows, or with the sandbox off, a writer of the directory can race
-  the digest check.
+- It does not make an untrusted connectors directory safe on its own. A
+  verified run executes the bytes that were checked (section 2), but without
+  trusted keys nothing is checked and the path is run, and on Linux the
+  executed descriptor is the installed file, so the files must stay
+  writable only by the platform's account.
 - A signed connector is one somebody vouched for, not one that is correct.
   The sandbox is what limits a signed connector that is wrong.
 - The sandbox does not hide the credential from the connector, which needs

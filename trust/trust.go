@@ -46,7 +46,7 @@ const (
 	domain = "artio-connector-manifest-v1\x00"
 
 	publicTag = "artio-ed25519"
-	secretTag = "artio-ed25519-secret"
+	secretTag = "artio-ed25519-secret" // #nosec G101 -- the key-file format's tag, not a credential
 )
 
 // Network modes a manifest may declare.
@@ -138,7 +138,7 @@ func ConnectorName(path string) string {
 // FileSHA256 returns the hex SHA-256 of the file at path, following a
 // symbolic link as running it would.
 func FileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := os.Open(path) // #nosec G304 -- the caller names the file to hash; reading it is the point
 	if err != nil {
 		return "", err
 	}
@@ -261,7 +261,7 @@ func LoadKeyRing(path string) (*KeyRing, error) {
 	}
 	var keys []PublicKey
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := os.ReadFile(f) // #nosec G304 -- trusted-key files the operator named in ARTIO_CONNECTORS_TRUSTED_KEYS
 		if err != nil {
 			return nil, err
 		}
@@ -338,7 +338,7 @@ func SignFile(path string, m Manifest, key SecretKey) error {
 		return err
 	}
 
-	return os.WriteFile(path+SignatureSuffix, sig, 0o644)
+	return os.WriteFile(path+SignatureSuffix, sig, 0o644) // #nosec G306 -- a signature file is public, and the platform's account must read it
 }
 
 // Sign returns the contents of a signature file for m.
@@ -435,7 +435,7 @@ func (r *KeyRing) lookup(id string) (PublicKey, bool) {
 // by the caller from the file it will run) against <path>.sig and the keys.
 // The manifest must name the executable and carry sum.
 func VerifyFile(path, sum string, keys *KeyRing) (Manifest, PublicKey, error) {
-	sig, err := os.ReadFile(path + SignatureSuffix)
+	sig, err := os.ReadFile(path + SignatureSuffix) // #nosec G304 -- the signature beside the connector being verified
 	if errors.Is(err, os.ErrNotExist) {
 		return Manifest{}, PublicKey{}, ErrUnsigned
 	}

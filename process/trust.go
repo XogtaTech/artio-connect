@@ -3,7 +3,6 @@
 package process
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -133,6 +132,12 @@ type executable struct {
 
 	// box is the sandbox each run gets; nil runs the executable directly.
 	box *sandboxPlan
+
+	// interp is, for a verified "#!" script, the interpreter and its
+	// optional argument, read from the signed first line and resolved once,
+	// here: each run gives the interpreter a verified copy of the script
+	// (see verified.go). Nil for a program, and when nothing was verified.
+	interp []string
 }
 
 // unsignedWarning is printed once per process when connectors run without
@@ -147,7 +152,7 @@ func prepare(path string, opts Options) (*executable, error) {
 	var caps trust.Capabilities
 	sig := "signature not checked"
 	if opts.TrustedKeys.Len() > 0 {
-		sum, err := trust.FileSHA256(path)
+		sum, head, err := fileSHA256Head(path)
 		if err != nil {
 			return nil, fmt.Errorf("connector %s: %w", path, err)
 		}
@@ -158,6 +163,15 @@ func prepare(path string, opts Options) (*executable, error) {
 		}
 		x.sum, caps = sum, m.Capabilities
 		sig = fmt.Sprintf("signature verified (%s %s, key %s)", m.Name, m.Version, key.ID())
+		if isScript(head) {
+			// The interpreter comes from the bytes the signature covers.
+			interp, err := pinInterpreter(head, platformEnv())
+			if err != nil {
+				return nil, fmt.Errorf("connector %s is refused, and was not run: %w", path, err)
+			}
+			x.interp = interp
+			sig += fmt.Sprintf("; script, run by %s", strings.Join(interp, " "))
+		}
 	} else if !opts.DigestsPinned {
 		unsignedWarning.Do(func() {
 			logLine(fmt.Sprintf("warning: connector signatures are not checked (%s is not set); "+
@@ -180,51 +194,80 @@ func logLine(s string) {
 	_, _ = io.WriteString(logOutput, s+"\n")
 }
 
-// command makes the command for one run of verb in dir, with env. When the
-// executable was verified, the file is hashed again first, and a file that
-// changed since is refused. The returned function is called once the
-// command has started, or failed to.
+// command makes the command for one run of verb in dir, with env. The
+// returned function is called once the command has started, or failed to.
+//
+// When the executable was verified, what runs is exactly the bytes that were
+// hashed, and a file whose hash no longer matches is refused:
+//
+//   - a program on Linux is hashed through an open descriptor, and that
+//     descriptor is what is executed (execveat in the sandbox,
+//     /proc/self/fd/3 without it), so replacing the file at its path after the
+//     check changes nothing;
+//   - a program elsewhere is copied into the run's private directory, the
+//     copy is hashed, and the copy is executed;
+//   - a "#!" script is copied the same way, and the interpreter its signed
+//     first line names, resolved when it was loaded, is run on the copy.
+//
+// When nothing was verified there are no verified bytes to hold to, and the
+// path is run.
 func (x *executable) command(verb, dir string, env []string) (*exec.Cmd, func(), error) {
-	var f *os.File
 	done := func() {}
-	elf := false
-	if x.sum != "" {
-		var err error
-		f, err = os.Open(x.path)
+	switch {
+	case x.sum == "":
+		argv := []string{x.path, verb}
+		if x.box != nil {
+			return x.box.command(x.path, argv, dir, env, nil), done, nil
+		}
+
+		return plainCommand(x.path, argv, env), done, nil
+
+	case x.interp != nil:
+		script, err := x.verifiedCopy(dir, 0o600)
 		if err != nil {
 			return nil, nil, err
 		}
-		var head [4]byte
-		n, _ := io.ReadFull(f, head[:])
-		elf = n == 4 && bytes.Equal(head[:], []byte("\x7fELF"))
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			f.Close()
-			return nil, nil, err
+		argv := append(append(make([]string, 0, len(x.interp)+2), x.interp...), script, verb)
+		if x.box != nil {
+			return x.box.command(x.interp[0], argv, dir, env, nil), done, nil
 		}
-		sum, err := trust.ReaderSHA256(f)
+
+		return plainCommand(x.interp[0], argv, env), done, nil
+
+	case execByDescriptor:
+		f, err := x.openVerified()
 		if err != nil {
-			f.Close()
 			return nil, nil, err
-		}
-		if sum != x.sum {
-			f.Close()
-			return nil, nil, fmt.Errorf("%w: SHA-256 %s, signed %s; restart the platform to verify it again",
-				errChanged, sum, x.sum)
 		}
 		done = func() { _ = f.Close() }
-	}
-	if x.box == nil {
-		cmd := exec.Command(x.path, verb)
-		cmd.Env = env
+		argv := []string{x.path, verb}
+		if x.box != nil {
+			return x.box.command(x.path, argv, dir, env, f), done, nil
+		}
+		cmd := plainCommand(descriptorPath, argv, env)
+		cmd.ExtraFiles = []*os.File{f}
 
 		return cmd, done, nil
-	}
-	if !elf {
-		// A script is run by path: its interpreter must open it by name.
-		f = nil
-	}
 
-	return x.box.command(x.path, verb, dir, env, f), done, nil
+	default:
+		exe, err := x.verifiedCopy(dir, 0o700)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return plainCommand(exe, []string{x.path, verb}, env), done, nil
+	}
+}
+
+// plainCommand runs exe with argv and env, outside any sandbox. exe is the
+// connector the loader found in its directory, a verified copy of it, or the
+// interpreter its signed "#!" line names; argv carries no shell.
+func plainCommand(exe string, argv, env []string) *exec.Cmd {
+	cmd := exec.Command(exe) // #nosec G204 -- a connector from the platform's own directory, its verified copy or descriptor, or its signed interpreter; argv, no shell // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- same reason
+	cmd.Args = argv
+	cmd.Env = env
+
+	return cmd
 }
 
 var errChanged = errors.New("the executable has changed since its signature was verified")

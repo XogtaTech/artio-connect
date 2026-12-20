@@ -191,7 +191,7 @@ func DecimalText(u int64, scale int) string {
 	neg := u < 0
 	var digits string
 	if neg {
-		digits = strconv.FormatUint(uint64(-(u+1))+1, 10)
+		digits = strconv.FormatUint(uint64(-(u+1))+1, 10) // #nosec G115 -- -(u+1)+1 of a negative int64 is its magnitude, which fits a uint64
 	} else {
 		digits = strconv.FormatInt(u, 10)
 	}

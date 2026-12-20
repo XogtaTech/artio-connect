@@ -59,7 +59,7 @@ func TestMain(m *testing.M) {
 	}
 	connectorsDir = dir
 	connectorPath = filepath.Join(dir, "artio-connector-test"+exeSuffix())
-	build := exec.Command(goTool(), "build", "-o", connectorPath, "./testdata/connector")
+	build := exec.Command(goTool(), "build", "-o", connectorPath, "./testdata/connector") // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test only: builds the test connector with the Go toolchain
 	build.Stdout, build.Stderr = os.Stderr, os.Stderr
 	if err := build.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "building the test connector:", err)

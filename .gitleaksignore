@@ -1,0 +1,9 @@
+# gitleaks false positives, one fingerprint per line, each with its reason.
+# No secret values are recorded here.
+
+# The secret-key file format's tag ("artio-ed25519-secret"), a constant, not a key.
+trust/trust.go:generic-api-key:49
+8a4bd6bcdff7a712a70c243f025a42e88f71d421:trust/trust.go:generic-api-key:49
+# The design doc describing that format ("artio-ed25519-secret <base64 of the seed>"), not a key.
+docs/design/connector-trust.md:generic-api-key:65
+2d9e95fef8a64fa4a94527f3e7b986c1d1e562b1:docs/design/connector-trust.md:generic-api-key:65
