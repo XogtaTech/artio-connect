@@ -94,7 +94,40 @@ type Capabilities struct {
 
 	// Watermark: Plan may name a Watermark column.
 	Watermark bool `json:"watermark,omitempty"`
+
+	// Snapshot: asked for ConsistencySnapshot, Plan can answer with a
+	// snapshot read — every split, every reopen of a split at a resume
+	// token, and every later plan pinned to the same Plan.Snapshot read one
+	// point-in-time state of the source. Without it, every plan is
+	// ConsistencyBestEffort and a request for a snapshot is refused before
+	// the connector is asked.
+	Snapshot bool `json:"snapshot,omitempty"`
 }
+
+// Consistency is which state of the source the rows of a read represent,
+// taken together: every split, and every split reopened at a resume token.
+// A resume token says where a split carries on; the consistency says what
+// it carries on reading.
+type Consistency string
+
+const (
+	// ConsistencySnapshot: one point-in-time state, named by Plan.Snapshot.
+	// Every split, every reopen at a resume token and every plan pinned to
+	// that snapshot reads that state and no other; a change committed to
+	// the source after it is not seen, and none committed before it is
+	// missed. When the source can no longer serve the state — its history
+	// has expired — Plan or Open or NextBatch fails; it never reads a later
+	// state instead.
+	ConsistencySnapshot Consistency = "snapshot"
+
+	// ConsistencyBestEffort: no shared state. Each split, and each reopen
+	// at a resume token, reads whatever the source holds when it reads; a
+	// row changed during the read may be seen in its old form, its new form,
+	// or (when the change moves it between splits or behind a resume
+	// position) not at all or twice. A connector may still be coherent
+	// within one statement; it promises nothing across them.
+	ConsistencyBestEffort Consistency = "best_effort"
+)
 
 // ReadRequest is what a platform wants from a read.
 type ReadRequest struct {
@@ -109,6 +142,21 @@ type ReadRequest struct {
 	// MaxSplits, when above zero, is the most splits the platform can use;
 	// a connector returns no more. Zero leaves it to the connector.
 	MaxSplits int `json:"max_splits,omitempty"`
+
+	// Consistency, when ConsistencySnapshot, requires a snapshot read: the
+	// Plan is ConsistencySnapshot or Plan fails. Prepare refuses the request
+	// before asking a connector that does not declare Capabilities.Snapshot.
+	// Empty requires nothing, and the plan is ConsistencyBestEffort: a
+	// connector gives a snapshot only when asked, because holding one can
+	// cost the source (history kept, a read that must finish in time).
+	Consistency Consistency `json:"consistency,omitempty"`
+
+	// Snapshot, given to Plan, pins the read to a Plan.Snapshot an earlier
+	// plan of the same source returned — a read retried, or resumed by a
+	// later process — and Plan returns that snapshot or fails. Given to
+	// Open, it is the snapshot of the plan the split came from; Read.Open
+	// fills it in. Only with ConsistencySnapshot.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // Plan is a connector's answer to a ReadRequest.
@@ -138,6 +186,18 @@ type Plan struct {
 	// remembers that largest value and asks next time for Gt(Watermark, it).
 	// Only with Capabilities.Watermark.
 	Watermark string `json:"watermark,omitempty"`
+
+	// Consistency is what the read gives: ConsistencySnapshot exactly when
+	// the request asked for it, ConsistencyBestEffort otherwise. Empty is
+	// read as ConsistencyBestEffort; Prepare fills it in.
+	Consistency Consistency `json:"consistency,omitempty"`
+
+	// Snapshot names the point-in-time state a ConsistencySnapshot plan
+	// reads: non-empty, opaque to the platform, and enough — given back as
+	// ReadRequest.Snapshot — for any process to read that state again while
+	// the source keeps it. A platform records it as the read's evidence.
+	// Empty for ConsistencyBestEffort.
+	Snapshot string `json:"snapshot,omitempty"`
 }
 
 // Split is one independently readable part of a read.

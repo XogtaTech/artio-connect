@@ -283,3 +283,47 @@ func formatOrNull(v connectv2.Value, t connectv2.Type) (string, error) {
 	}
 	return connectv2.FormatText(v, t)
 }
+
+// The consistency a read asks for and the snapshot its plan names cross
+// protocol 2 both ways: describe carries the snapshot capability, plan the
+// snapshot, and open reads at it.
+func TestV2SnapshotCrossesTheProcessBoundary(t *testing.T) {
+	registered(t)
+	reg, err := connectv2.Lookup("test-v2-memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reg.Capabilities.Snapshot {
+		t.Fatal("describe did not carry the snapshot capability")
+	}
+	ctx := context.Background()
+	cfg := connect.Config{Kind: "test-v2-memory", Location: "t", Options: map[string]string{"splits": "2"}}
+	r, err := connectv2.Prepare(ctx, reg, cfg, connectv2.ReadRequest{Consistency: connectv2.ConsistencySnapshot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Plan.Consistency != connectv2.ConsistencySnapshot || r.Plan.Snapshot != "v0" {
+		t.Fatalf("plan is %q at %q, want a snapshot at v0", r.Plan.Consistency, r.Plan.Snapshot)
+	}
+	for i := range r.Plan.Splits {
+		src, err := r.Open(ctx, i, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := src.NextBatch(10); err != nil {
+			t.Fatal(err)
+		}
+		_ = src.Close()
+	}
+	// A snapshot the program never gave is refused by the program, not
+	// read as the current state.
+	if _, err := connectv2.Prepare(ctx, reg, cfg, connectv2.ReadRequest{
+		Consistency: connectv2.ConsistencySnapshot, Snapshot: "v7"}); err == nil ||
+		!strings.Contains(err.Error(), "no snapshot") {
+		t.Errorf("a plan pinned to an unknown snapshot: %v", err)
+	}
+	r, err = connectv2.Prepare(ctx, reg, cfg, connectv2.ReadRequest{})
+	if err != nil || r.Plan.Consistency != connectv2.ConsistencyBestEffort || r.Plan.Snapshot != "" {
+		t.Errorf("a read that asks nothing: %v, %q %q", err, r.Plan.Consistency, r.Plan.Snapshot)
+	}
+}

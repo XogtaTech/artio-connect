@@ -32,7 +32,7 @@ reply plus two members a protocol 1 platform ignores:
 |---|---|
 | `protocol` | stays `1`: a protocol 1 platform refuses any other value. |
 | `protocols` | every version the executable speaks. |
-| `v2` | present for a kind with a native v2 side. `plan`: the kind answers the `plan` verb. `capabilities`: `connectv2.Capabilities`, each absent member false. |
+| `v2` | present for a kind with a native v2 side. `plan`: the kind answers the `plan` verb. `capabilities`: `connectv2.Capabilities` (`projection`, `filter`, `partitions`, `resume`, `watermark`, `snapshot`), each absent member false. |
 
 A platform that speaks protocol 2 MUST use it for a kind only when
 `protocols` contains `2` **and** the kind's entry has `v2`. For every other
@@ -46,7 +46,7 @@ Protocol 1's request, with `"protocol": 2` and these members:
 
 | member | meaning |
 |---|---|
-| `read` | `connectv2.ReadRequest`: `columns` (array of strings, absent for all), `filter` (array of expressions, section 5), `max_splits` (integer, absent for no limit). For `plan` and `open`. |
+| `read` | `connectv2.ReadRequest`: `columns` (array of strings, absent for all), `filter` (array of expressions, section 5), `max_splits` (integer, absent for no limit), `consistency` (`"snapshot"` to require a snapshot read; absent for best effort) and `snapshot` (for `plan`, a snapshot an earlier plan named, to read at again; for `open`, the snapshot of the plan the split came from). For `plan` and `open`. |
 | `split` | for `open`: `{"id": "...", "token": "<base64>"}`, a split from the plan, or `{"id":"all"}` for a kind without `plan`. |
 | `resume` | for `open`: base64 of a resume token from an earlier batch of the same split. Absent: from the start. |
 | `batch_rows` | for `open`: the most rows a batch frame may hold, 1 to 1048576. Absent: 8192. |
@@ -65,8 +65,15 @@ object and exits 0:
                               {"name":"amount","type":{"kind":"decimal","precision":10,"scale":2}}]},
          "splits":[{"id":"0","token":"AAE="},{"id":"1","token":"AQI="}],
          "applied":[true,false],
-         "watermark":"updated"}}
+         "watermark":"updated",
+         "consistency":"snapshot","snapshot":"7489123456789012481"}}
 ```
+
+`consistency` is `"snapshot"` exactly when the request asked for one, and
+`snapshot` then names it; otherwise `consistency` is `"best_effort"` or
+absent (read as `"best_effort"`) and there is no `snapshot`. A kind asked for
+a snapshot it cannot give fails the plan; one pinned to a snapshot it no
+longer keeps fails too, and never reads a later state instead.
 
 `schema` may be `{"columns":[]}` or absent when the connector learns its
 schema only by reading. Failure is `{"error":"..."}` and a non-zero exit, as
