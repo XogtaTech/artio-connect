@@ -88,19 +88,23 @@ type Registration struct {
     Tables, Keys   // v1's, unchanged
 }
 
-type Capabilities struct{ Projection, Filter, Partitions, Resume, Watermark bool }
+type Capabilities struct{ Projection, Filter, Partitions, Resume, Watermark, Snapshot bool }
 
 type ReadRequest struct {
-    Columns   []string // nil: all
-    Filter    []Expr   // a conjunction
-    MaxSplits int      // 0: connector's choice
+    Columns     []string    // nil: all
+    Filter      []Expr      // a conjunction
+    MaxSplits   int         // 0: connector's choice
+    Consistency Consistency // "snapshot": required; "": best effort (section 3.8)
+    Snapshot    string      // a snapshot to read at again, or ""
 }
 
 type Plan struct {
-    Schema    Schema  // empty: learned when a split is opened
-    Splits    []Split // >= 1, independent, union = the read
-    Applied   []bool  // parallel to Filter
-    Watermark string  // a column, or ""
+    Schema      Schema      // empty: learned when a split is opened
+    Splits      []Split     // >= 1, independent, union = the read
+    Applied     []bool      // parallel to Filter
+    Watermark   string      // a column, or ""
+    Consistency Consistency // "snapshot" or "best_effort"
+    Snapshot    string      // the snapshot a snapshot read reads at
 }
 
 type Split struct{ ID string; Token []byte }
@@ -228,6 +232,38 @@ Not every batch must carry a token (a connector may only be able to resume at
 page boundaries, and the process protocol slices large frames), but a
 connector that declares `Resume` must produce some, and every token it gives
 must be exact.
+
+### 3.8 Read consistency
+
+A resume token answers "where does this split carry on?"; it does not say
+which state of the source the rows represent. On a table that changes while
+it is read, splits read one after another, or a split resumed an hour later,
+can each see a different state. The contract therefore makes consistency a
+declared, recorded property of the read:
+
+- `Capabilities.Snapshot`: the connector can give a **snapshot read** —
+  every split, every reopen at a resume token, and every later plan pinned to
+  the same snapshot read one point-in-time state of the source.
+- `ReadRequest.Consistency`: `"snapshot"` **requires** one. `Prepare` refuses
+  the request before planning when the connector does not declare
+  `Snapshot`, and `CheckPlan` refuses a plan that is not the snapshot asked
+  for, so a read that must be coherent is never started as one that is not.
+  Empty requires nothing, and the plan is `best_effort`. A connector gives a
+  snapshot only when asked, because holding one can cost the source (history
+  retained; a read that must finish before it expires).
+- `Plan.Consistency` is what the read gives — `"snapshot"` or
+  `"best_effort"` — and `Plan.Snapshot` names the state of a snapshot read.
+  The platform records both as the read's evidence. `Read.Open` gives the
+  snapshot to every split (as `ReadRequest.Snapshot` in the `OpenRequest`);
+  a later process that retries or resumes the read plans again with
+  `ReadRequest.Snapshot` set to it and gets the same state, or a failure if
+  the source no longer keeps it — never a later state in its place.
+- `best_effort` promises nothing across statements: each split and each
+  resume reads what the source holds when it reads, so a row changed during
+  the read may be seen old, new, not at all or twice.
+
+The reference connector's `memory.Store` keeps every version a `Put` makes
+and names a snapshot by its version.
 
 ## 4. What a connector author writes
 
@@ -366,6 +402,16 @@ optional expected `Schema` and extra filters. Per fixture:
   tokens gives exactly the rows after, in order;
 - watermark: an existing, never-null, non-bool column, and a read above its
   median equals the full read filtered;
+- consistency: every plan is `best_effort` unless a snapshot was asked for,
+  a snapshot only from a connector that declares it, always named, and the
+  pinned one when one was pinned. A fixture's `Change` — inserts and updates
+  applied while every split of a read is open and part-read — makes the
+  stronger check: a snapshot read gives exactly the state before the change,
+  and gives it again, after the change, to each split reread, each split
+  resumed at a token, and a plan pinned to the snapshot; a connector without
+  `Snapshot` is refused a snapshot by `Prepare` before its `Plan` is called
+  and plans `best_effort`; either way a new read afterwards sees the change,
+  so the change was real;
 - lifecycle: sticky `io.EOF`, `Close` twice and after the end, `NextBatch`
   after `Close`, a sentinel secret absent from errors of `Plan`, `Open`,
   `NextBatch` and `Close`, no panic with a nil credential; with the first
@@ -380,7 +426,10 @@ projection claimed and not done, off-by-one resume, missing tokens, oversize
 and empty batches, wrong vector, non-canonical decimals, restart after the
 end, wrapped `io.EOF`, a leaked credential, ignored cancellation, a nullable
 watermark, a schema that is not the plan's — and asserts each is caught for
-its stated reason. Adapter tests run a v1 connector through `FromV1` under the
+its stated reason. `connectv2/consistency_test.go` does the same for
+consistency: a snapshot named but not read, a pinned snapshot ignored, a
+best-effort plan when a snapshot was required, a snapshot unnamed, unasked
+for or undeclared, and a change no read could see. Adapter tests run a v1 connector through `FromV1` under the
 v2 suite and a v2 connector through `ToV1` under the unchanged v1 suite.
 `process/v2_test.go` runs the v2 suite through protocol 2 against a real
 executable, and checks crashes, corrupt frames and credential leaks fail the

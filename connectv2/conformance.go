@@ -40,6 +40,11 @@ type Fixture struct {
 	// Filters are filters to check pushdown with, beyond the ones the suite
 	// derives from the data itself. Each is one ReadRequest.Filter.
 	Filters [][]Expr
+
+	// Change, when set, is the consistency case: the source is changed
+	// while a read of it is under way (see Change). It changes the source,
+	// so it runs once, after every other case.
+	Change *Change
 }
 
 const drainLimit = 100_000
@@ -79,6 +84,14 @@ var patience = 5 * time.Second
 //   - Watermark: the column exists, is never null and is not a bool, and
 //     an incremental read above a middle value gives exactly the rows above
 //     it.
+//   - Consistency: every plan is best_effort unless a snapshot was asked
+//     for, a snapshot only from a connector that declares it, named, and
+//     the pinned one when one was pinned (CheckPlan). With a fixture's
+//     Change, the source is changed while every split is open and
+//     part-read: a snapshot read gives the state before the change, and
+//     gives it again to a retry, a resume and a pinned plan after it; a
+//     connector without snapshot reads is refused one before it is asked,
+//     and plans best_effort. See Change.
 //   - The lifecycle connect.Verify checks, for batches: io.EOF unwrapped and
 //     final, Close safe twice and after the end, NextBatch after Close an
 //     error other than io.EOF, no sentinel secret in any error from Plan,
@@ -107,6 +120,11 @@ func Verify(t connect.TB, reg Registration, fixtures []Fixture) {
 	v.concurrentReads(f)
 	v.cancelledBeforeOpen(f)
 	v.cancelledWhileReading(f)
+	for _, f := range fixtures {
+		if f.Change != nil {
+			v.change(f)
+		}
+	}
 }
 
 // VerifyRegistration looks kind up through Lookup — so a v1 connector,

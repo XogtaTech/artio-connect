@@ -3,6 +3,40 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+### Added — declared read consistency in contract v2
+
+A resume token says where a split carries on, not which state of the source
+the rows of a split, resumed or combined read represent. Contract v2 now
+declares and records it (`docs/design/contract-v2.md` section 3.8):
+
+- `Capabilities.Snapshot`; `Consistency` with `ConsistencySnapshot` and
+  `ConsistencyBestEffort`; `ReadRequest.Consistency` (`snapshot` requires
+  one) and `ReadRequest.Snapshot` (pin a plan to an earlier snapshot, for a
+  retry or a later process); `Plan.Consistency` and `Plan.Snapshot`, the
+  effective mode and the snapshot's ID, for a platform's evidence.
+- `Prepare` refuses a required snapshot before planning when the connector
+  does not declare one, fills in `Plan.Consistency`, and `Read.Open` gives the
+  plan's snapshot to every split. A v1 connector, adapted, is best effort.
+- `memory.NewStore` and `Store.Put`: the reference connector's tables can
+  change while they are read; it keeps each version and gives snapshot reads.
+- Protocol 2 carries the new members as JSON (`PROTOCOL-2.md` sections 1-3);
+  nothing else on the wire changes.
+
+### Changed — the v2 conformance suite checks consistency
+
+- `CheckPlan`, and so `Prepare` and `Verify`, refuse a plan whose
+  consistency is not the one asked for: a snapshot not asked for, not
+  declared or not named, a best-effort plan when a snapshot was required, or
+  a pinned snapshot ignored.
+- `Fixture.Change` adds the consistency case: inserts and updates applied
+  while every split of a read is open and part-read. A snapshot read must
+  give exactly the state before the change, and again to a split reread or
+  resumed and to a pinned plan after it; a best-effort connector must be
+  refused a snapshot before planning and plan `best_effort`; a new read must
+  see the change.
+
 ## v1.3.0
 
 ### Changed — Go 1.25 floor, golang.org/x/sys v0.47.0

@@ -268,8 +268,12 @@ func (a *toV1) Close() error {
 // nothing applied, the schema learned by reading. The answer is checked
 // against the capabilities r declares.
 func planOf(ctx context.Context, r Registration, cfg connect.Config, req ReadRequest) (Plan, error) {
+	if err := checkRequest(r.Capabilities, r.Kind, req); err != nil {
+		return Plan{}, err
+	}
 	if r.Plan == nil {
-		return Plan{Splits: []Split{{ID: "all"}}, Applied: make([]bool, len(req.Filter))}, nil
+		return Plan{Splits: []Split{{ID: "all"}}, Applied: make([]bool, len(req.Filter)),
+			Consistency: ConsistencyBestEffort}, nil
 	}
 	p, err := r.Plan(ctx, cfg, req.clone())
 	if err != nil {
@@ -277,6 +281,9 @@ func planOf(ctx context.Context, r Registration, cfg connect.Config, req ReadReq
 	}
 	if err := CheckPlan(r.Capabilities, req, p); err != nil {
 		return Plan{}, fmt.Errorf("connector %s: %w", r.Kind, err)
+	}
+	if p.Consistency == "" {
+		p.Consistency = ConsistencyBestEffort
 	}
 
 	return p, nil
@@ -313,6 +320,9 @@ func CheckPlan(c Capabilities, req ReadRequest, p Plan) error {
 	if p.Watermark != "" && !c.Watermark {
 		return errors.New("the plan names a watermark and the connector does not declare watermark")
 	}
+	if err := checkConsistency(c, req, p); err != nil {
+		return err
+	}
 	if !p.Schema.Known() {
 		return nil
 	}
@@ -324,6 +334,62 @@ func CheckPlan(c Capabilities, req ReadRequest, p Plan) error {
 	}
 
 	return checkProjection(c, req, p.Schema.Names())
+}
+
+// checkRequest refuses a request no connector could answer as asked, and a
+// snapshot from a connector that does not declare it — before the connector
+// is asked, so that a read that must be coherent is never started as one
+// that is not.
+func checkRequest(c Capabilities, kind string, req ReadRequest) error {
+	switch req.Consistency {
+	case "", ConsistencyBestEffort:
+		if req.Snapshot != "" {
+			return errors.New("the request pins a snapshot and does not ask for a snapshot read")
+		}
+	case ConsistencySnapshot:
+		if !c.Snapshot {
+			return fmt.Errorf("the read requires a snapshot (one point-in-time state across every "+
+				"split and resume) and connector %s does not declare snapshot reads", kind)
+		}
+	default:
+		return fmt.Errorf("the request asks for consistency %q; it is %q or %q", req.Consistency,
+			ConsistencySnapshot, ConsistencyBestEffort)
+	}
+
+	return nil
+}
+
+// checkConsistency holds a plan's consistency to the request and the
+// declaration: a snapshot exactly when one was asked for, named, and the
+// pinned one when one was pinned.
+func checkConsistency(c Capabilities, req ReadRequest, p Plan) error {
+	switch p.Consistency {
+	case "", ConsistencyBestEffort:
+		if req.Consistency == ConsistencySnapshot {
+			return errors.New("the request requires a snapshot read and the plan is best_effort; " +
+				"a connector that cannot give one fails Plan")
+		}
+		if p.Snapshot != "" {
+			return errors.New("the plan names a snapshot and is not a snapshot read")
+		}
+	case ConsistencySnapshot:
+		switch {
+		case !c.Snapshot:
+			return errors.New("the plan is a snapshot read and the connector does not declare snapshot")
+		case req.Consistency != ConsistencySnapshot:
+			return errors.New("the plan is a snapshot read the request did not ask for; a connector " +
+				"gives one only when asked")
+		case p.Snapshot == "":
+			return errors.New("the plan is a snapshot read and does not name its snapshot")
+		case req.Snapshot != "" && p.Snapshot != req.Snapshot:
+			return fmt.Errorf("the request pinned snapshot %q and the plan reads %q", req.Snapshot, p.Snapshot)
+		}
+	default:
+		return fmt.Errorf("the plan's consistency %q is neither %q nor %q", p.Consistency,
+			ConsistencySnapshot, ConsistencyBestEffort)
+	}
+
+	return nil
 }
 
 // checkProjection holds the columns a connector returned to its Projection

@@ -32,7 +32,12 @@ type Read struct {
 	Plan Plan
 }
 
-// Prepare plans a read through reg.
+// Prepare plans a read through reg. A request that requires a snapshot
+// (ReadRequest.Consistency) from a connector that does not declare one is
+// refused here, before the connector is asked; a plan is held to CheckPlan,
+// so a plan that is not the snapshot asked for is refused too. The Read's
+// Plan.Consistency is always filled in; with Plan.Snapshot it is what a
+// platform records as the read's consistency.
 func Prepare(ctx context.Context, reg Registration, cfg connect.Config, req ReadRequest) (*Read, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -143,7 +148,9 @@ func (r *Read) Open(ctx context.Context, i int, resume []byte) (Source, error) {
 	if resume != nil && !r.reg.Capabilities.Resume {
 		return nil, fmt.Errorf("connector %s does not declare resume", r.reg.Kind)
 	}
-	src, err := r.reg.Open(ctx, r.cfg, OpenRequest{Read: r.Sent.clone(), Split: r.Plan.Splits[i], Resume: resume})
+	read := r.Sent.clone()
+	read.Snapshot = r.Plan.Snapshot // the state every split of this plan reads
+	src, err := r.reg.Open(ctx, r.cfg, OpenRequest{Read: read, Split: r.Plan.Splits[i], Resume: resume})
 	if err != nil {
 		return nil, err
 	}

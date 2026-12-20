@@ -106,8 +106,8 @@ func check(r Registration) error {
 	}
 	if r.Plan == nil {
 		c := r.Capabilities
-		if c.Filter || c.Partitions || c.Watermark {
-			return errors.New("connector " + r.Kind + " declares filter, partitions or watermark " +
+		if c.Filter || c.Partitions || c.Watermark || c.Snapshot {
+			return errors.New("connector " + r.Kind + " declares filter, partitions, watermark or snapshot " +
 				"and has no Plan, which is where they are reported")
 		}
 	}
