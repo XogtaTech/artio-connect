@@ -219,7 +219,7 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 	}
 	o := cfg.Options
 	if p := o["read"]; p != "" {
-		_, err := os.ReadFile(p)
+		_, err := os.ReadFile(p) // #nosec G304 -- test fixture: the sandbox denial probe reads the path the test gives it
 		add("read", err)
 	}
 	if p := o["write"]; p != "" {
@@ -228,7 +228,7 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 	if o["write_tmp"] != "" {
 		f, err := os.CreateTemp("", "probe-")
 		if err == nil {
-			f.Close()
+			_ = f.Close()
 			_ = os.Remove(f.Name())
 		}
 		add("write_tmp", err)
@@ -237,17 +237,17 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 		for _, addr := range strings.Split(list, ",") {
 			c, err := net.DialTimeout("tcp", addr, 5*time.Second)
 			if err == nil {
-				c.Close()
+				_ = c.Close()
 			}
 			add("connect "+addr, err)
 		}
 	}
 	if pid := o["environ"]; pid != "" {
-		_, err := os.ReadFile("/proc/" + pid + "/environ")
+		_, err := os.ReadFile("/proc/" + pid + "/environ") // #nosec G304 -- test fixture: the sandbox denial probe reads another process's environ on purpose
 		add("environ", err)
 	}
 	if p := o["exec"]; p != "" {
-		add("exec", exec.Command(p).Run())
+		add("exec", exec.Command(p).Run()) // #nosec G204 -- test fixture: the sandbox denial probe execs the path the test gives it // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test fixture
 	}
 	if o["ptrace_child"] != "" {
 		add("ptrace", ptraceChild())

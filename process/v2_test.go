@@ -102,7 +102,7 @@ func TestV2PlatformReadsV1KindThroughAdapter(t *testing.T) {
 }
 
 func TestDescribeStillSpeaksProtocol1(t *testing.T) {
-	out, err := exec.Command(connectorPath, "describe").Output()
+	out, err := exec.Command(connectorPath, "describe").Output() // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test only: runs the test connector it just built
 	if err != nil {
 		t.Fatal(err)
 	}

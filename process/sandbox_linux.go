@@ -63,22 +63,32 @@ type sandboxPlan struct {
 	TCPPorts   []uint16 `json:"tcp_ports,omitempty"`   // TCP connect allowed, with NetHandled
 	Seccomp    bool     `json:"seccomp,omitempty"`
 
-	Exe   string `json:"exe"`
-	Verb  string `json:"verb"`
-	Dir   string `json:"dir"`              // the private directory: read, write, the working directory
-	ExeFD bool   `json:"exe_fd,omitempty"` // fd 3 is the verified executable; run it, not Exe
+	Exe   string   `json:"exe"`
+	Argv  []string `json:"argv"`
+	Dir   string   `json:"dir"`              // the private directory: read, write, the working directory
+	ExeFD bool     `json:"exe_fd,omitempty"` // fd 3 is the verified executable; run it, not Exe
 }
 
-// command is the launcher command for one run.
-func (p *sandboxPlan) command(path, verb, dir string, env []string, exe *os.File) *exec.Cmd {
+// execByDescriptor says a verified executable is run from the descriptor it
+// was hashed through, so that replacing the file at its path after the check
+// cannot change what runs. Outside Linux a verified copy is run instead.
+const execByDescriptor = true
+
+// descriptorPath runs the file open at fd 3 of the new process: ExtraFiles'
+// first entry. The kernel resolves it in the child, after the fork.
+const descriptorPath = "/proc/self/fd/3"
+
+// command is the launcher command for one run: it executes exe with argv,
+// or, given the verified file, that file.
+func (p *sandboxPlan) command(exe string, argv []string, dir string, env []string, verified *os.File) *exec.Cmd {
 	run := *p
-	run.Exe, run.Verb, run.Dir, run.ExeFD = path, verb, dir, exe != nil
+	run.Exe, run.Argv, run.Dir, run.ExeFD = exe, argv, dir, verified != nil
 	plan, _ := json.Marshal(run) // nothing in it can fail to encode
 	cmd := exec.Command("/proc/self/exe")
 	cmd.Args = []string{sandboxArg0}
 	cmd.Env = append(sandboxEnv(env, dir), sandboxPlanEnv+"="+string(plan))
-	if exe != nil {
-		cmd.ExtraFiles = []*os.File{exe}
+	if verified != nil {
+		cmd.ExtraFiles = []*os.File{verified}
 	}
 
 	return cmd
@@ -265,7 +275,7 @@ func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPl
 func launch() error {
 	raw := os.Getenv(sandboxPlanEnv)
 	var p sandboxPlan
-	if err := json.Unmarshal([]byte(raw), &p); err != nil || p.Exe == "" || p.Dir == "" {
+	if err := json.Unmarshal([]byte(raw), &p); err != nil || p.Exe == "" || len(p.Argv) == 0 || p.Dir == "" {
 		return fmt.Errorf("no usable plan in %s", sandboxPlanEnv)
 	}
 	env := make([]string, 0, len(os.Environ()))
@@ -292,14 +302,14 @@ func launch() error {
 			return fmt.Errorf("seccomp: %w", err)
 		}
 	}
-	argv := []string{p.Exe, p.Verb}
+	argv := p.Argv
 	if p.ExeFD {
 		// The file the platform hashed, not whatever the path names now.
 		unix.CloseOnExec(3)
 		return fmt.Errorf("executing %s: %w", p.Exe, execveat(3, argv, env))
 	}
 
-	return fmt.Errorf("executing %s: %w", p.Exe, syscall.Exec(p.Exe, argv, env))
+	return fmt.Errorf("executing %s: %w", p.Exe, syscall.Exec(p.Exe, argv, env)) // nosemgrep: go.lang.security.audit.dangerous-syscall-exec.dangerous-syscall-exec -- the launcher executes the connector the platform planned, inside the sandbox it has just applied; a verified one goes through execveat above
 }
 
 func applyLandlock(p *sandboxPlan) error {

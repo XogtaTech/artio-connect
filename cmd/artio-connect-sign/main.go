@@ -87,18 +87,18 @@ func keygen(args []string, stdout io.Writer) error {
 		return err
 	}
 	if _, err := f.Write(sec.Marshal()); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	p, err := os.OpenFile(*out+".pub", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	p, err := os.OpenFile(*out+".pub", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) // #nosec G302 -- the public key is public; the secret key is written 0600 above
 	if err != nil {
 		return err
 	}
 	if _, err := io.WriteString(p, pub.String()+"\n"); err != nil {
-		p.Close()
+		_ = p.Close()
 		return err
 	}
 	if err := p.Close(); err != nil {
@@ -159,7 +159,7 @@ func readSecretKey(path string) (trust.SecretKey, error) {
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return trust.SecretKey{}, fmt.Errorf("%s can be read by others (mode %v); chmod 600 it", path, info.Mode().Perm())
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the secret key file named on the command line, after its mode is checked
 	if err != nil {
 		return trust.SecretKey{}, err
 	}

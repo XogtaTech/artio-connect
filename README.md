@@ -393,9 +393,16 @@ restricts the network); `=off` turns the sandbox off.
 
 **On macOS, Windows and the BSDs there is no sandbox**: signatures are
 checked, the environment is minimal and the credential travels on stdin, and
-that is all. There, and for `#!` script connectors, the digest check and the
-run are separate steps, so keep the connectors directory writable only by
-the platform's account.
+that is all.
+
+**A verified connector runs the bytes that were checked**, on every OS and
+with the sandbox on or off: on Linux the descriptor the file was hashed
+through is executed; elsewhere a copy in the run's private 0700 directory is
+hashed and executed. A signed `#!` script runs as a verified copy under the
+interpreter its signed first line names, resolved to an absolute path at
+load (`#!/usr/bin/env NAME` included); see
+[connector-trust.md](docs/design/connector-trust.md). Keep the connectors
+directory and its files writable only by the platform's account.
 
 **Writing a connector that runs sandboxed.** Read files only from paths the
 operator grants (`ARTIO_CONNECTORS_SANDBOX_READ`), write only under

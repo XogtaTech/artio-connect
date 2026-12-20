@@ -31,6 +31,11 @@ const (
 	maxLine  = 64 << 20
 )
 
+// beforeStart, when a test sets it, is called with the executable's path
+// after the run's command has been made — after the verified executable was
+// checked — and before it is started.
+var beforeStart func(path string)
+
 // child is one run of a connector executable.
 type child struct {
 	cmd    *exec.Cmd
@@ -88,6 +93,9 @@ func start(ctx context.Context, x *executable, verb, logName string, req []byte,
 	// A grandchild the connector started could hold its stderr open after
 	// it exits; without this, Wait would wait for the grandchild too.
 	c.cmd.WaitDelay = c.grace
+	if beforeStart != nil {
+		beforeStart(x.path)
+	}
 	if err := c.cmd.Start(); err != nil {
 		_ = r.Close()
 		_ = w.Close()

@@ -50,7 +50,7 @@ func Open(ctx context.Context, cfg connect.Config) (connect.Source, error) {
 	// no newlines is read entirely into memory before anything notices.
 	sc.Buffer(make([]byte, 0, 64<<10), 8<<20)
 	if !sc.Scan() {
-		f.Close()
+		_ = f.Close()
 		if err := sc.Err(); err != nil {
 			return nil, fmt.Errorf("tsv: reading header: %w", err)
 		}
@@ -60,7 +60,7 @@ func Open(ctx context.Context, cfg connect.Config) (connect.Source, error) {
 	seen := map[string]bool{}
 	for i, c := range cols {
 		if c == "" || seen[c] {
-			f.Close()
+			_ = f.Close()
 			return nil, fmt.Errorf("tsv: header column %d is empty or repeated; "+
 				"every column needs its own name", i+1)
 		}

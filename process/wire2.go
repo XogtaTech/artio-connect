@@ -40,7 +40,7 @@ const frameHeader = 5
 
 func appendFrame(dst []byte, typ byte, payload []byte) []byte {
 	dst = append(dst, typ, 0, 0, 0, 0)
-	binary.BigEndian.PutUint32(dst[len(dst)-4:], uint32(len(payload)))
+	binary.BigEndian.PutUint32(dst[len(dst)-4:], uint32(len(payload))) // #nosec G115 -- payloads are bounded far below 4 GiB: a batch by maxLine (64 MiB, serveOpen2), a schema or an error message by their size
 
 	return append(dst, payload...)
 }
@@ -99,7 +99,7 @@ func slotOf(t connectv2.Type) slot {
 //	  non-null row, laid out by its slot
 //	uvarint resume-token length, then the token (0: none)
 func encodeBatch(dst []byte, s connectv2.Schema, b *connectv2.Batch) []byte {
-	dst = binary.AppendUvarint(dst, uint64(b.Rows))
+	dst = binary.AppendUvarint(dst, uint64(b.Rows)) // #nosec G115 -- b.Rows is non-negative (CheckBatch)
 	dst = binary.AppendUvarint(dst, uint64(len(s.Columns)))
 	var u8 [8]byte
 	for c, col := range s.Columns {
@@ -136,7 +136,7 @@ func encodeBatch(dst []byte, s connectv2.Schema, b *connectv2.Batch) []byte {
 					dst = append(dst, 0)
 				}
 			case slotInt:
-				dst = binary.LittleEndian.AppendUint64(dst, uint64(v.Ints[i]))
+				dst = binary.LittleEndian.AppendUint64(dst, uint64(v.Ints[i])) // #nosec G115 -- the int64's two's-complement bits are its wire form
 			case slotFloat:
 				dst = binary.LittleEndian.AppendUint64(dst, math.Float64bits(v.Floats[i]))
 			case slotText:
@@ -147,12 +147,12 @@ func encodeBatch(dst []byte, s connectv2.Schema, b *connectv2.Batch) []byte {
 				dst = append(dst, v.Bytes[i]...)
 			case slotTime, slotTimeTZ:
 				t := v.Times[i]
-				binary.LittleEndian.PutUint64(u8[:], uint64(t.Unix()))
+				binary.LittleEndian.PutUint64(u8[:], uint64(t.Unix())) // #nosec G115 -- the Unix seconds' two's-complement bits are their wire form
 				dst = append(dst, u8[:]...)
-				dst = binary.LittleEndian.AppendUint32(dst, uint32(t.Nanosecond()))
+				dst = binary.LittleEndian.AppendUint32(dst, uint32(t.Nanosecond())) // #nosec G115 -- Nanosecond is in [0, 1e9)
 				if col.Type.Kind == connectv2.KindTimestampTZ {
 					_, off := t.Zone()
-					dst = binary.LittleEndian.AppendUint32(dst, uint32(int32(off)))
+					dst = binary.LittleEndian.AppendUint32(dst, uint32(int32(off))) // #nosec G115 -- a zone offset is within a day of seconds; the int32's bits are its wire form
 				}
 			}
 		}
@@ -187,11 +187,11 @@ func (d *decoder) decode(data []byte) (*connectv2.Batch, error) {
 		return n, nil
 	}
 	take := func(n uint64) ([]byte, error) {
-		if n > uint64(len(data)-p) {
+		if n > uint64(len(data)-p) { // #nosec G115 -- p never exceeds len(data)
 			return nil, errShortFrame
 		}
-		out := data[p : p+int(n)]
-		p += int(n)
+		out := data[p : p+int(n)] // #nosec G115 -- n is at most len(data)-p, checked above
+		p += int(n)               // #nosec G115 -- n is at most len(data)-p, checked above
 		return out, nil
 	}
 	rows64, err := uv()
@@ -210,7 +210,7 @@ func (d *decoder) decode(data []byte) (*connectv2.Batch, error) {
 	if cols != uint64(len(d.schema.Columns)) {
 		return nil, fmt.Errorf("a batch of %d columns for a schema of %d", cols, len(d.schema.Columns))
 	}
-	rows := int(rows64)
+	rows := int(rows64) // #nosec G115 -- rows64 is at most len(data)*8, checked above
 	if d.batch == nil {
 		d.batch = &connectv2.Batch{Columns: make([]connectv2.Vector, len(d.schema.Columns))}
 	}
@@ -280,14 +280,14 @@ func (d *decoder) decode(data []byte) (*connectv2.Batch, error) {
 					if err != nil {
 						return nil, err
 					}
-					if n > uint64(len(data)-p) {
+					if n > uint64(len(data)-p) { // #nosec G115 -- p never exceeds len(data)
 						return nil, errShortFrame
 					}
 					if str == "" {
 						str = string(data)
 					}
-					s = str[p : p+int(n)]
-					p += int(n)
+					s = str[p : p+int(n)] // #nosec G115 -- n is at most len(data)-p, checked above
+					p += int(n)           // #nosec G115 -- n is at most len(data)-p, checked above
 				}
 				v.Strs = append(v.Strs, s)
 			case slotBytes:
@@ -318,9 +318,9 @@ func (d *decoder) decode(data []byte) (*connectv2.Batch, error) {
 					if nsec >= 1e9 {
 						return nil, fmt.Errorf("column %q: %d nanoseconds", col.Name, nsec)
 					}
-					t = time.Unix(int64(binary.LittleEndian.Uint64(bs[:8])), int64(nsec)).UTC()
+					t = time.Unix(int64(binary.LittleEndian.Uint64(bs[:8])), int64(nsec)).UTC() // #nosec G115 -- the wire's seconds are an int64's two's-complement bits
 					if sl == slotTimeTZ {
-						off := int32(binary.LittleEndian.Uint32(bs[12:16]))
+						off := int32(binary.LittleEndian.Uint32(bs[12:16])) // #nosec G115 -- the wire's offset is an int32's bits; its range is checked below
 						if off <= -86400 || off >= 86400 {
 							return nil, fmt.Errorf("column %q: an offset of %ds", col.Name, off)
 						}
