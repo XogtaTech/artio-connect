@@ -152,7 +152,7 @@ func encodeBatch(dst []byte, s connectv2.Schema, b *connectv2.Batch) []byte {
 				dst = binary.LittleEndian.AppendUint32(dst, uint32(t.Nanosecond())) // #nosec G115 -- Nanosecond is in [0, 1e9)
 				if col.Type.Kind == connectv2.KindTimestampTZ {
 					_, off := t.Zone()
-					dst = binary.LittleEndian.AppendUint32(dst, uint32(int32(off))) // #nosec G115 -- a zone offset is within a day of seconds; the int32's bits are its wire form
+					dst = binary.LittleEndian.AppendUint32(dst, uint32(int32(off))) // #nosec G115 -- CheckBatch, which encodeBatch requires, refuses an offset of a day or more, so it fits an int32; its bits are the wire form
 				}
 			}
 		}

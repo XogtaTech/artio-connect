@@ -10,7 +10,7 @@
 # for a machine with no network.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
 unformatted=$(gofmt -l .)

@@ -1,0 +1,20 @@
+# gitleaks: the default rules, plus narrow allowlists for findings reviewed as
+# false positives. Each allowlist names the exact file(s) and the exact shape
+# of what was reviewed, and applies only to the rule that raised it; it needs
+# both its path AND its pattern to match (condition = "AND"), so anything else
+# in those files, and everything elsewhere, is still reported. This replaces
+# the line-number fingerprints of .gitleaksignore, which broke whenever a file
+# grew.
+
+[extend]
+useDefault = true
+
+# Connector trust: the secret-key file format's tag, a constant in the code and
+# quoted in the design doc that describes the format; neither holds a key.
+[[allowlists]]
+description = "secret-key file format tag of connector trust"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^trust/trust\.go$''', '''^docs/design/connector-trust\.md$''']
+regexTarget = "match"
+regexes = ['''^secretTag = "artio-ed25519-secret"$''', '''^Secret key: `artio-ed25519-secret $''']
