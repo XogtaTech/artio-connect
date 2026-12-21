@@ -265,6 +265,36 @@ declared, recorded property of the read:
 The reference connector's `memory.Store` keeps every version a `Put` makes
 and names a snapshot by its version.
 
+### 3.9 Transport
+
+A connector to a networked source chooses how it reaches it — TLS with the
+server's certificate verified, or something weaker because a setting said
+so. That choice belongs in the read's evidence beside its consistency, not
+only in a log line, so a connector can report it on its plan:
+
+- `Plan.Transport` (`*Transport`, optional): `Value` names the transport —
+  `tls-verified`, `tls-verified-ocsp-endpoints-not-contacted`,
+  `tls-verified-revocation-unchecked`, `tls-unverified`, `plaintext`, or a
+  connector's own short name for one these do not describe; `Settings` are
+  the connector's settings that chose it, as its documentation names them
+  (`options.tls_skip_verify`); `Note` is a sentence for a person, never a
+  credential.
+- `Plan.ReportedTransport()` is what the platform records. A plan without a
+  transport — a connector that does not report one, one without `Plan`, a
+  v1 connector read through `FromV1` — reads as `unreported`, never as
+  verified. `Transport.Verified()` is true for `tls-verified` only.
+- `CheckPlan` refuses a reported transport with no value, with the value
+  `unreported` (the platform's word for none), with spaces in its value, or
+  naming an empty setting. Nothing else about it is checked: it is the
+  connector's report of its own settings.
+- Out of process it is the plan reply's `transport` member (`PROTOCOL-2.md`
+  section 3), so a connector program reports it exactly as one compiled in.
+
+It was added after v2 became stable, as `STABILITY.md` allows: a new
+optional field whose zero value (nil) means what a plan meant before —
+nothing reported. A connector that ignores it keeps working; a platform
+built before it ignores the member on the wire.
+
 ## 4. What a connector author writes
 
 The reference connector, `connectv2/memory`, is about 300 lines and uses every

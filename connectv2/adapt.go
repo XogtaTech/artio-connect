@@ -323,6 +323,9 @@ func CheckPlan(c Capabilities, req ReadRequest, p Plan) error {
 	if err := checkConsistency(c, req, p); err != nil {
 		return err
 	}
+	if err := checkTransport(p.Transport); err != nil {
+		return err
+	}
 	if !p.Schema.Known() {
 		return nil
 	}

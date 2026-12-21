@@ -172,6 +172,38 @@ func TestV2BrokenExecutablesFailTheRead(t *testing.T) {
 	}
 }
 
+// A transport a connector program reports on its plan crosses protocol 2
+// to the platform's Read, with the setting that chose it; a program that
+// reports none reads as unreported.
+func TestV2TransportCrossesTheProcessBoundary(t *testing.T) {
+	registered(t)
+	ctx := context.Background()
+	for _, c := range []struct {
+		kind     string
+		opts     map[string]string
+		want     string
+		settings string
+	}{
+		{"test-v2-tls", nil, connectv2.TransportTLSVerified, ""},
+		{"test-v2-tls", map[string]string{"tls_skip_verify": "true"}, connectv2.TransportTLSUnverified, "options.tls_skip_verify"},
+		{"test-v2-memory", nil, connectv2.TransportUnreported, ""},
+	} {
+		reg, err := connectv2.Lookup(c.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := connectv2.Prepare(ctx, reg, connect.Config{Kind: c.kind, Location: "t", Options: c.opts}, connectv2.ReadRequest{})
+		if err != nil {
+			t.Fatalf("%s %v: %v", c.kind, c.opts, err)
+		}
+		got := read.Plan.ReportedTransport()
+		if got.Value != c.want || strings.Join(got.Settings, ",") != c.settings {
+			t.Errorf("%s %v: the read's transport is %+v; want %s chosen by %q", c.kind, c.opts, got, c.want, c.settings)
+		}
+	}
+	connectv2.VerifyRegistration(t, "test-v2-tls", v2Fixtures("test-v2-tls", map[string]string{"tls_skip_verify": "true"})...)
+}
+
 func nextAgain(src connectv2.Source) (error, bool) {
 	if src == nil {
 		return nil, false

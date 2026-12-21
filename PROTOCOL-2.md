@@ -74,6 +74,22 @@ absent (read as `"best_effort"`) and there is no `snapshot`. A kind asked for
 a snapshot it cannot give fails the plan; one pinned to a snapshot it no
 longer keeps fails too, and never reads a later state instead.
 
+`transport`, optional, is how the read reaches the source
+(`connectv2.Transport`): `value` (`"tls-verified"`,
+`"tls-verified-ocsp-endpoints-not-contacted"`,
+`"tls-verified-revocation-unchecked"`, `"tls-unverified"`, `"plaintext"`, or
+another short name), `settings` (the connector's settings that chose it,
+absent for its default) and `note` (a sentence for a person, never a
+credential):
+
+```json
+"transport":{"value":"tls-unverified","settings":["options.tls_skip_verify"],
+             "note":"TLS to db.example:30015 without verifying the server's certificate"}
+```
+
+Absent, the platform records the read's transport as `unreported`, never as
+verified. A platform built before the member ignores it (section 6).
+
 `schema` may be `{"columns":[]}` or absent when the connector learns its
 schema only by reading. Failure is `{"error":"..."}` and a non-zero exit, as
 for `tables`. The platform checks the plan against the declared capabilities
