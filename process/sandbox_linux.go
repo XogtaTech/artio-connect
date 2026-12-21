@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -325,7 +326,7 @@ func launch() error {
 		return fmt.Errorf("executing %s: %w", p.Exe, execveat(3, argv, env))
 	}
 
-	return fmt.Errorf("executing %s: %w", p.Exe, syscall.Exec(p.Exe, argv, env)) // nosemgrep: go.lang.security.audit.dangerous-syscall-exec.dangerous-syscall-exec -- the launcher executes the connector the platform planned, inside the sandbox it has just applied; a verified one goes through execveat above
+	return fmt.Errorf("executing %s: %w", p.Exe, syscall.Exec(p.Exe, argv, env)) // #nosec G204 -- p.Exe and argv are the plan this package's own command() wrote for its child: the unverified connector path from the platform's connectors directory, or the interpreter a verified script's signed first line names; argv, no shell; a verified program is run by descriptor via execveat above // nosemgrep: go.lang.security.audit.dangerous-syscall-exec.dangerous-syscall-exec -- same reason
 }
 
 func applyLandlock(p *sandboxPlan) error {
@@ -396,7 +397,10 @@ func allowPath(rulesetFD int, path string, access uint64, required bool) error {
 	}
 	var attr [12]byte // struct landlock_path_beneath_attr, packed: u64 allowed_access, s32 parent_fd
 	binary.NativeEndian.PutUint64(attr[0:], access)
-	binary.NativeEndian.PutUint32(attr[8:], uint32(int32(fd)))
+	if fd < 0 || fd > math.MaxInt32 { // parent_fd is an s32; a descriptor from open(2) always fits
+		return fmt.Errorf("%s: descriptor %d out of range", path, fd)
+	}
+	binary.NativeEndian.PutUint32(attr[8:], uint32(fd))
 	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(rulesetFD), llRulePathBeneath,
 		uintptr(unsafe.Pointer(&attr[0])), 0, 0, 0); errno != 0 {
 		return fmt.Errorf("%s: %w", path, errno)

@@ -3,6 +3,7 @@
 package process
 
 import (
+	"fmt"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -88,7 +89,11 @@ func seccompFilter(unixOnly bool) []unix.SockFilter {
 // already be set.
 func applySeccomp(unixOnly bool) error {
 	f := seccompFilter(unixOnly)
-	prog := unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]}
+	n := len(f)
+	if n == 0 || n > unix.BPF_MAXINSNS { // the kernel's limit, and what keeps Len in a uint16
+		return fmt.Errorf("seccomp filter of %d instructions", n)
+	}
+	prog := unix.SockFprog{Len: uint16(n), Filter: &f[0]}
 
 	return unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0)
 }
