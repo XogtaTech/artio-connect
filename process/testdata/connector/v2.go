@@ -82,6 +82,27 @@ func registerV2() {
 	}
 	connectv2.Register(b)
 
+	// test-v2-tls reports its transport on every plan, as a connector to a
+	// networked source does: verified unless options.tls_skip_verify.
+	tls := memory.New("test-v2-tls", tables)
+	tls.Describe = "the reference connector, reporting a transport as options.tls_skip_verify says"
+	tlsPlan, tlsOpen := tls.Plan, tls.Open
+	tls.Plan = func(ctx context.Context, cfg connect.Config, req connectv2.ReadRequest) (connectv2.Plan, error) {
+		cfg, skip := without(cfg, "tls_skip_verify")
+		p, err := tlsPlan(ctx, cfg, req)
+		p.Transport = &connectv2.Transport{Value: connectv2.TransportTLSVerified}
+		if skip == "true" {
+			p.Transport = &connectv2.Transport{Value: connectv2.TransportTLSUnverified,
+				Settings: []string{"options.tls_skip_verify"}, Note: "TLS without verifying the server's certificate"}
+		}
+		return p, err
+	}
+	tls.Open = func(ctx context.Context, cfg connect.Config, req connectv2.OpenRequest) (connectv2.Source, error) {
+		cfg, _ = without(cfg, "tls_skip_verify")
+		return tlsOpen(ctx, cfg, req)
+	}
+	connectv2.Register(tls)
+
 	connectv2.Register(connectv2.Registration{
 		Kind:     "test-v2-synthetic",
 		Describe: "options.rows synthetic typed rows, for throughput",
@@ -95,16 +116,19 @@ func registerV2() {
 	})
 }
 
-func withoutHow(cfg connect.Config) (connect.Config, string) {
+func withoutHow(cfg connect.Config) (connect.Config, string) { return without(cfg, "how") }
+
+// without is cfg less option key, and that option's value.
+func without(cfg connect.Config, key string) (connect.Config, string) {
 	opts := map[string]string{}
 	for k, v := range cfg.Options {
 		opts[k] = v
 	}
-	how := opts["how"]
-	delete(opts, "how")
+	val := opts[key]
+	delete(opts, key)
 	cfg.Options = opts
 
-	return cfg, how
+	return cfg, val
 }
 
 type brokenV2 struct {

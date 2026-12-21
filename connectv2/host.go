@@ -37,7 +37,8 @@ type Read struct {
 // refused here, before the connector is asked; a plan is held to CheckPlan,
 // so a plan that is not the snapshot asked for is refused too. The Read's
 // Plan.Consistency is always filled in; with Plan.Snapshot it is what a
-// platform records as the read's consistency.
+// platform records as the read's consistency, and Plan.ReportedTransport is
+// what it records as the read's transport.
 func Prepare(ctx context.Context, reg Registration, cfg connect.Config, req ReadRequest) (*Read, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

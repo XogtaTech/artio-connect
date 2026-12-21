@@ -93,7 +93,9 @@ over protocol 2, and against MongoDB 8.0). The promises above apply to them as t
   documented meaning). `Registration`, `Capabilities`, `ReadRequest`, `Plan`,
   `Split`, `OpenRequest`, `Schema`, `Column`, `Type`, `Batch`, `Vector`,
   `Value` and `Expr` keep every field and signature; fields may grow, a new
-  one's zero value meaning what it meant before. The text forms
+  one's zero value meaning what it meant before (`Plan.Transport`, added
+  after v1.4.0, is such a field: nil means the connector reported no
+  transport, recorded as `unreported`). The text forms
   `FormatText` and `ParseText` give are fixed.
 - **Protocol 2 grows only as `PROTOCOL-2.md` section 6 allows**: new
   members receivers ignore, new verbs used only when `describe` offers them.

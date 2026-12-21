@@ -5,6 +5,29 @@ makes the conformance suite stricter names the rule it now enforces.
 
 ## Unreleased
 
+### Added — a connector reports its transport on the plan
+
+`connectv2.Plan` has an optional `Transport` (`*connectv2.Transport`): the
+transport the read uses — `tls-verified`,
+`tls-verified-ocsp-endpoints-not-contacted`,
+`tls-verified-revocation-unchecked`, `tls-unverified`, `plaintext` (the
+`Transport*` constants), or a connector's own short name — the connector
+settings that chose it, and a note for a person. A platform records
+`Plan.ReportedTransport()` with the read's consistency as its evidence; a
+plan without one (a connector that does not report it, one without `Plan`,
+a v1 connector) reads as `unreported`, never as verified, and
+`Transport.Verified()` is true for `tls-verified` only. Out of process it is
+the plan reply's optional `transport` member (`PROTOCOL-2.md` section 3).
+Additive under `STABILITY.md`: a new optional field and member, nil and
+absent meaning what they did. `CheckPlan` (so `Prepare` and the suite)
+refuses a reported transport only when it breaks its own documentation — no
+value, the value `unreported`, a value with spaces, an empty setting name;
+a connector that does not report one is unaffected. Tests:
+`TestPrepareCarriesTheReportedTransport`,
+`TestCheckPlanRefusesAMalformedTransport`, `TestTransportOnTheWire`,
+`TestReportingConnectorPassesConformance` and, across protocol 2,
+`TestV2TransportCrossesTheProcessBoundary`.
+
 ### Stable — contract v2 and process protocol 2
 
 `connectv2`, `connectv2/memory` and protocol 2 are no longer experimental:

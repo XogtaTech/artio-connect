@@ -199,6 +199,13 @@ type Plan struct {
 	// the source keeps it. A platform records it as the read's evidence.
 	// Empty for ConsistencyBestEffort.
 	Snapshot string `json:"snapshot,omitempty"`
+
+	// Transport, when not nil, is how the read reaches the source and the
+	// settings that chose it (see Transport). A platform records it with
+	// Consistency and Snapshot as the read's evidence; nil — a connector
+	// that does not report it, or has no Plan — is recorded as
+	// TransportUnreported, never as verified (Plan.ReportedTransport).
+	Transport *Transport `json:"transport,omitempty"`
 }
 
 // Split is one independently readable part of a read.
