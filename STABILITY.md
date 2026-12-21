@@ -81,8 +81,7 @@ say. A new rule is a change to the contract and needs a /v2.
 ## Contract v2 and process protocol 2 (stable)
 
 Package `connectv2`, package `connectv2/memory` and process protocol 2
-(`PROTOCOL-2.md`) are **stable**, under this policy, from the first release
-after v1.4.0. Their stabilisation criterion (`docs/design/contract-v2.md`
+(`PROTOCOL-2.md`) are **stable**, under this policy, from v1.5.0. Their stabilisation criterion (`docs/design/contract-v2.md`
 section 6) is met: the ingest host reads through `connectv2` (artio-extract `connect
 -contract=v2`, shipped in artio-ingest v1.7.x), and both published
 connectors pass `connectv2.Verify` in their CI (artio-hana in process and
@@ -94,7 +93,7 @@ over protocol 2, and against MongoDB 8.0). The promises above apply to them as t
   `Split`, `OpenRequest`, `Schema`, `Column`, `Type`, `Batch`, `Vector`,
   `Value` and `Expr` keep every field and signature; fields may grow, a new
   one's zero value meaning what it meant before (`Plan.Transport`, added
-  after v1.4.0, is such a field: nil means the connector reported no
+  in v1.5.0, is such a field: nil means the connector reported no
   transport, recorded as `unreported`). The text forms
   `FormatText` and `ParseText` give are fixed.
 - **Protocol 2 grows only as `PROTOCOL-2.md` section 6 allows**: new

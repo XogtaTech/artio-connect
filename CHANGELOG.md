@@ -3,7 +3,7 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
-## Unreleased
+## v1.5.0
 
 ### Added — a connector reports its transport on the plan
 

@@ -3,8 +3,8 @@
 Status: **implemented, stable.** The code is `connectv2/`,
 `connectv2/memory/` and protocol 2 in `process/`; the normative wire
 description is [`PROTOCOL-2.md`](../../PROTOCOL-2.md). The stabilisation
-criterion (section 6) is met, and `STABILITY.md` covers all of it from the
-first release after v1.4.0.
+criterion (section 6) is met, and `STABILITY.md` covers all of it from
+v1.5.0.
 
 ## 1. Where v1 stops
 
@@ -401,8 +401,7 @@ messages that a person might want to read remain JSON.
   with `"protocol": 2` for a kind it offered over 2; before, it refused
   every protocol other than 1, and only a platform that read `protocols` sends
   one.
-- **`connectv2` and protocol 2 are stable** from the first release after
-  v1.4.0. The stabilisation criterion was phase 2: the ingest host reading
+- **`connectv2` and protocol 2 are stable** from v1.5.0. The stabilisation criterion was phase 2: the ingest host reading
   through `connectv2`, and both published connectors passing
   `connectv2.Verify`. It is met: the ingest host reads through `connectv2` (artio-extract `connect
   -contract=v2`, shipped in artio-ingest v1.7.x), and both published
