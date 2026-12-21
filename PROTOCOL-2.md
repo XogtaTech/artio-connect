@@ -11,7 +11,7 @@ holds here unchanged; this document says only what differs. The Go
 implementation is `process/wire2.go`, `serve2.go` and `source2.go`. The key
 words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-**Stable** from the first release after v1.4.0, under `STABILITY.md`: it
+**Stable** from v1.5.0, under `STABILITY.md`: it
 grows only as section 6 allows. Protocol 1 does not change.
 
 ## 1. Negotiation
