@@ -39,8 +39,9 @@ A **manifest**, a small JSON object:
 - `name` is the executable's name without `artio-connector-` (and `.exe`).
 - `sha256` binds the manifest to exactly one file.
 - `capabilities` is what the publisher says the program needs.
-  `network` is `"any"` (the default if absent), `"none"`, or `"tcp-ports"`
-  with a list of TCP ports it may connect to. Hosts cannot be expressed: the
+  `network` is `"any"` (the default if absent), `"none"` (no network: no
+  socket but a Unix-domain one), or `"tcp-ports"` with a list of TCP ports
+  it may connect to (UDP stays open, for DNS). Hosts cannot be expressed: the
   Linux kernel mechanism used (Landlock) restricts TCP by port only, and a
   list of hosts the platform could not enforce would be a promise, not a
   control.
@@ -209,11 +210,13 @@ when it loads a connector is what every run of it gets.
    - Not `/proc` in general: the platform's `/proc/<pid>/environ` holds the
      credentials the minimal environment withheld.
    - Network (ABI 4+, kernel 6.7+): when a signed manifest declares
-     `"none"` or `"tcp-ports"`, TCP `connect` is limited to those ports and
-     TCP `bind` is denied. **UDP is not restricted** (DNS keeps working, and
-     so would anything else over UDP), and **hosts are not**: port 443
-     allowed is port 443 anywhere. An unsigned connector, or one whose
-     manifest says `"any"`, has an unrestricted network.
+     `"none"` or `"tcp-ports"`, TCP `connect` is limited to those ports (none
+     for `"none"`) and TCP `bind` is denied. Landlock has no UDP rules, so
+     for `"tcp-ports"` **UDP is not restricted** (DNS keeps working, and so
+     would anything else over UDP), and **hosts are not**: port 443 allowed
+     is port 443 anywhere. `"none"` is closed by seccomp instead (item 5).
+     An unsigned connector, or one whose manifest says `"any"`, has an
+     unrestricted network.
    - Scopes (ABI 6+, kernel 6.12+): signals and abstract Unix sockets are
      limited to the connector's own processes.
    - Connecting to a Unix socket by path (a Docker socket the account can
@@ -231,7 +234,12 @@ when it loads a connector is what every run of it gets.
    `syslog`, and on amd64 `iopl`, `ioperm`, `uselib`. They fail with
    `EPERM` (`clone3` with `ENOSYS`, so that C libraries fall back to `clone`,
    whose flags the filter can see). A syscall from another ABI (i386 or x32
-   on amd64) kills the process. A deny-list is not a sandbox on its own:
+   on amd64) kills the process. For a signed `"none"` manifest the filter
+   also refuses `socket()` with `EPERM` for every address family but
+   `AF_UNIX`: no TCP, UDP, raw, packet or netlink socket, which is what
+   makes `"none"` mean no network (the platform hands the connector no
+   socket either: its standard streams are pipes). A deny-list is not a
+   sandbox on its own:
    everything not listed is allowed, and the filter's job is to take away
    the calls that let one process reach into another or into the kernel.
 6. **Not done:** user or mount namespaces. Ubuntu 24.04 restricts
@@ -247,8 +255,8 @@ when it loads a connector is what every run of it gets.
   was. A kernel without Landlock or seccomp gets what remains, and the log
   says what is missing.
 - `strict`: refuse to run a connector unless Landlock and seccomp can both
-  be applied, and, for a manifest that restricts the network, Landlock's
-  network rules too. On a non-Linux OS strict refuses everything.
+  be applied, and, for a `"tcp-ports"` manifest, Landlock's network rules
+  too. (`"none"` needs seccomp, which strict already requires.) On a non-Linux OS strict refuses everything.
 - `off`: run as before. For a connector that needs filesystem access the
   sandbox denies, prefer `ARTIO_CONNECTORS_SANDBOX_READ`.
 
@@ -263,6 +271,6 @@ when it loads a connector is what every run of it gets.
   The sandbox is what limits a signed connector that is wrong.
 - The sandbox does not hide the credential from the connector, which needs
   it, nor stop it sending its data or the credential to any host on an
-  allowed port, or anywhere over UDP.
+  allowed port, or, under `"tcp-ports"`, anywhere over UDP.
 - No resource limits beyond core dumps.
 - No revocation beyond editing the trusted-keys file.

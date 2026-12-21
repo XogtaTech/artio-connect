@@ -205,6 +205,8 @@ func ptr(s string) *string { return &s }
 //	write=PATH       create a file
 //	write_tmp=1      create a file in its own TMPDIR
 //	connect=A,B      TCP connect to each host:port
+//	udp=A            send one UDP datagram to host:port
+//	unix=PATH        listen on a Unix-domain socket at PATH
 //	environ=PID      read /proc/PID/environ
 //	exec=PATH        run a program
 //	ptrace_child=1   start a child (sleep) and ptrace-attach to it
@@ -241,6 +243,21 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 			}
 			add("connect "+addr, err)
 		}
+	}
+	if addr := o["udp"]; addr != "" {
+		c, err := net.Dial("udp", addr)
+		if err == nil {
+			_, err = c.Write([]byte("probe"))
+			_ = c.Close()
+		}
+		add("udp", err)
+	}
+	if p := o["unix"]; p != "" {
+		l, err := net.Listen("unix", p)
+		if err == nil {
+			_ = l.Close()
+		}
+		add("unix", err)
 	}
 	if pid := o["environ"]; pid != "" {
 		_, err := os.ReadFile("/proc/" + pid + "/environ") // #nosec G304 -- test fixture: the sandbox denial probe reads another process's environ on purpose

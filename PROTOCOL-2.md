@@ -1,4 +1,4 @@
-# artio-connect process protocol, version 2 (experimental)
+# artio-connect process protocol, version 2
 
 Protocol 2 carries the v2 contract ([`connectv2/`](connectv2/)) — typed
 columnar batches, plans with pushdown, splits and resume tokens — between a
@@ -11,9 +11,8 @@ holds here unchanged; this document says only what differs. The Go
 implementation is `process/wire2.go`, `serve2.go` and `source2.go`. The key
 words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119.
 
-**Experimental:** this protocol may change in a minor release until a release
-note declares it stable (see `docs/design/contract-v2.md`). Protocol 1 does
-not change.
+**Stable** from the first release after v1.4.0, under `STABILITY.md`: it
+grows only as section 6 allows. Protocol 1 does not change.
 
 ## 1. Negotiation
 
@@ -97,8 +96,19 @@ follows it, the executable exited 0, and its log did not carry the
 credential. Everything else is a failed read: output ending before `Z` or `E`
 or inside a frame, an unknown frame type, a second `S`, a `Z` with a payload,
 a frame longer than the platform's limit (64 MiB in the Go implementation), a
-batch that does not decode or does not fit the schema, bytes after `Z`, or a
-non-zero exit after `Z`.
+batch frame of more rows than `batch_rows`, a batch that would decode to more
+memory than the platform allows (in the Go implementation 512 MiB, counted
+from the schema and the row count before anything is allocated: per row and
+column a validity entry and the type's value, plus the payload), a batch that
+does not decode or does not fit the schema, bytes after `Z`, or a non-zero
+exit after `Z`.
+
+An executable MUST NOT write a frame whose payload is longer than the
+platform's limit; the 4-byte length could not describe a payload of 4 GiB or
+more in any case. The Go implementation refuses such a payload rather than
+writing it: an over-long schema or batch fails the read with an error frame
+saying so, and an over-long error message is replaced by one that gives its
+length and its first 4 KiB.
 
 An executable SHOULD flush after each frame: a frame is a batch, and the
 connector decides how long to wait before returning one.

@@ -3,8 +3,9 @@
 // Package connectv2 is version 2 of the connector contract: typed values in
 // columnar batches, projection and filter pushdown, partitioned reads and
 // resumable ones, each declared by the connector and checked by the
-// conformance suite. It is EXPERIMENTAL — outside the v1 stability promise —
-// until a platform reads through it; see docs/design/contract-v2.md.
+// conformance suite. It is stable under STABILITY.md: Artio's ingest host
+// reads through it and both published connectors pass its suite; see
+// docs/design/contract-v2.md.
 //
 // It lives beside version 1 in the same module and changes nothing about it.
 // The two share one registry: a connector registered here is also registered

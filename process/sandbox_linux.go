@@ -62,6 +62,10 @@ type sandboxPlan struct {
 	Read       []string `json:"read,omitempty"`        // read beneath
 	TCPPorts   []uint16 `json:"tcp_ports,omitempty"`   // TCP connect allowed, with NetHandled
 	Seccomp    bool     `json:"seccomp,omitempty"`
+	// UnixOnly adds to the seccomp filter: socket() for any family but
+	// AF_UNIX fails, so no TCP, UDP, raw, packet or netlink socket can be
+	// made. A signed manifest's network "none".
+	UnixOnly bool `json:"unix_only,omitempty"`
 
 	Exe   string   `json:"exe"`
 	Argv  []string `json:"argv"`
@@ -222,14 +226,17 @@ func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPl
 	if !k.seccomp {
 		missing = append(missing, "seccomp (not in this kernel, or no filter for "+runtime.GOARCH+")")
 	}
-	if caps.RestrictsNetwork() && k.net&llNetConnectTCP == 0 {
-		missing = append(missing, "the manifest's network restriction (needs Landlock ABI 4, kernel 6.7+)")
+	switch {
+	case caps.Network == trust.NetworkTCPPorts && k.net&llNetConnectTCP == 0:
+		missing = append(missing, "the manifest's TCP port rules (needs Landlock ABI 4, kernel 6.7+)")
+	case caps.Network == trust.NetworkNone && !k.seccomp:
+		missing = append(missing, "the manifest's network none (needs seccomp: without it UDP is not restricted)")
 	}
 	if strict && len(missing) > 0 {
 		return nil, "", fmt.Errorf("%s=strict, and this kernel cannot apply: %s", SandboxEnv, strings.Join(missing, "; "))
 	}
 
-	p := &sandboxPlan{Seccomp: k.seccomp}
+	p := &sandboxPlan{Seccomp: k.seccomp, UnixOnly: k.seccomp && caps.Network == trust.NetworkNone}
 	var applied []string
 	if k.abi > 0 {
 		p.FSHandled, p.Scoped = k.fs, k.scoped
@@ -242,8 +249,11 @@ func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPl
 		parts := []string{fs}
 		switch {
 		case caps.Network == trust.NetworkNone && k.net&llNetConnectTCP != 0:
+			// Belt and braces: seccomp's UnixOnly already refuses the socket.
 			p.NetHandled = k.net
 			parts = append(parts, "no TCP")
+		case caps.Network == trust.NetworkNone:
+			parts = append(parts, "no TCP rules in this kernel")
 		case caps.Network == trust.NetworkTCPPorts && k.net&llNetConnectTCP != 0:
 			p.NetHandled, p.TCPPorts = k.net, caps.TCPPorts
 			parts = append(parts, fmt.Sprintf("TCP connect only to ports %v, UDP not restricted", caps.TCPPorts))
@@ -260,6 +270,12 @@ func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPl
 	}
 	if p.Seccomp {
 		applied = append(applied, fmt.Sprintf("seccomp deny-list (%d syscalls)", len(deniedSyscalls())+1))
+	}
+	switch {
+	case p.UnixOnly:
+		applied = append(applied, "network none (seccomp: no socket but AF_UNIX, so no TCP, UDP, raw, packet or netlink)")
+	case caps.Network == trust.NetworkNone:
+		applied = append(applied, "network none NOT fully applied (no seccomp: UDP not restricted)")
 	}
 	applied = append(applied, "no_new_privs", "no core dumps", "HOME and TMPDIR private")
 	note := "sandbox: " + strings.Join(applied, ", ")
@@ -298,7 +314,7 @@ func launch() error {
 		}
 	}
 	if p.Seccomp {
-		if err := applySeccomp(); err != nil {
+		if err := applySeccomp(p.UnixOnly); err != nil {
 			return fmt.Errorf("seccomp: %w", err)
 		}
 	}

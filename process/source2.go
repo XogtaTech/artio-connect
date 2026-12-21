@@ -86,7 +86,7 @@ func (e external) open2(ctx context.Context, cfg connect.Config, req connectv2.O
 	if err := head.Schema.Check(); err != nil {
 		return nil, s.malformed(err.Error())
 	}
-	s.dec.schema = *head.Schema
+	s.dec.schema, s.dec.maxRows = *head.Schema, defaultBatchRows
 
 	return s, nil
 }

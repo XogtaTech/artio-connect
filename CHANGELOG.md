@@ -3,6 +3,51 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+### Stable — contract v2 and process protocol 2
+
+`connectv2`, `connectv2/memory` and protocol 2 are no longer experimental:
+from this release they are under `STABILITY.md`. Their stated criterion
+(`docs/design/contract-v2.md` section 6) is met: the ingest host reads
+through `connectv2` (artio-extract `connect -contract=v2`), and both
+published connectors, artio-hana and artio-connector-mongodb, pass
+`connectv2.Verify` in their CI.
+
+### Security — network "none" means no network
+
+A signed manifest's `"network": "none"` was enforced by Landlock, which
+limits TCP only: UDP was open. Now, on Linux with seccomp (amd64, arm64),
+`none` adds a rule to the connector's seccomp filter that refuses `socket()`
+with `EPERM` for every address family but `AF_UNIX` — no TCP, UDP, raw,
+packet or netlink socket. Landlock still denies TCP connect and bind as well
+where the kernel has network rules, but `none` no longer needs them, so it
+applies on kernels before 6.7. The log line says
+`network none (seccomp: no socket but AF_UNIX, ...)`; without seccomp (sandbox
+not strict) it says UDP was not restricted. `tcp-ports` is unchanged and
+documented as it is: TCP by port, UDP open for DNS. Tests, on Linux:
+`TestNetworkNoneDeniesTCPAndUDP` (TCP and UDP refused, the datagram never
+arrives, a Unix socket still works; the same probes succeed with the sandbox
+off) and `TestTCPPortsLeavesUDPAndSaysSo`.
+
+### Security — protocol 2 frames are bounded decoded, and never mislabelled
+
+- **Decoded size.** A batch frame's row count was bounded only by its byte
+  count (8 rows a byte), so a 64 MiB frame of null bitmaps could decode to
+  many gigabytes. The platform now refuses a frame of more rows than the
+  `batch_rows` it asked for, and one whose decoded size — counted from the
+  schema and the row count before anything is allocated — is over 512 MiB.
+  A connector built with this release refuses to send such a batch, with an
+  error telling it to return smaller ones.
+- **Length prefix.** A frame payload's length was written as a 32-bit value
+  without a check, so a payload of 4 GiB or more would have been written
+  with a wrapped length. A payload over the 64 MiB frame limit is now
+  refused: an over-long schema fails the read with an error frame saying so,
+  and an over-long error message is replaced by one giving its length and
+  first 4 KiB.
+- A count that overflows 64 bits is reported as such rather than as a short
+  frame.
+
 ## v1.4.0
 
 ### Security — a verified connector runs the bytes that were checked

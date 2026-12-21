@@ -9,6 +9,7 @@ import "golang.org/x/sys/unix"
 const (
 	sysClone  = unix.SYS_CLONE
 	sysClone3 = unix.SYS_CLONE3
+	sysSocket = unix.SYS_SOCKET
 )
 
 // deniedSyscalls are the syscalls the filter refuses with EPERM, besides
