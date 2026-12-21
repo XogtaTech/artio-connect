@@ -16,6 +16,11 @@ Run the gate:
 sh ci/check.sh
 ```
 
+`ci/check.sh` needs network access to the Go module proxy (the modules
+`go.mod` pins); for an air-gapped run, fill the module cache first and run
+it with `GOPROXY=off`. govulncheck is fetched and run too; set
+`GOVULNCHECK=skip` without network.
+
 ## What a good change looks like here
 
 This package is an interface other people implement, which makes every
