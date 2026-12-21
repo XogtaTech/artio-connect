@@ -83,7 +83,7 @@
 // PROTOCOL.md in the module is the normative description of the protocol,
 // for anyone implementing it in another language.
 //
-// # Protocol 2 (experimental)
+// # Protocol 2
 //
 // A connector registered with connectv2.Register is also served over
 // process protocol 2 (PROTOCOL-2.md): a plan verb, and binary frames of

@@ -78,12 +78,31 @@ separately — often by different people, from different releases:
 The suite never gets stricter about something the documentation does not
 say. A new rule is a change to the contract and needs a /v2.
 
-## Contract v2 and process protocol 2 (experimental)
+## Contract v2 and process protocol 2 (stable)
 
 Package `connectv2`, package `connectv2/memory` and process protocol 2
-(`PROTOCOL-2.md`) are **experimental**: they are outside this policy and may
-change in a minor release, each change noted in `CHANGELOG.md`, until a
-release note declares them stable. They live in this module rather than
+(`PROTOCOL-2.md`) are **stable**, under this policy, from the first release
+after v1.4.0. Their stabilisation criterion (`docs/design/contract-v2.md`
+section 6) is met: the ingest host reads through `connectv2` (artio-extract `connect
+-contract=v2`, shipped in artio-ingest v1.7.x), and both published
+connectors pass `connectv2.Verify` in their CI (artio-hana in process and
+against HANA Express; artio-connector-mongodb in process, out of process
+over protocol 2, and against MongoDB 8.0). The promises above apply to them as to package `connect`:
+
+- **`connectv2.Source` is frozen** (`Schema`, `NextBatch`, `Close` and their
+  documented meaning). `Registration`, `Capabilities`, `ReadRequest`, `Plan`,
+  `Split`, `OpenRequest`, `Schema`, `Column`, `Type`, `Batch`, `Vector`,
+  `Value` and `Expr` keep every field and signature; fields may grow, a new
+  one's zero value meaning what it meant before. The text forms
+  `FormatText` and `ParseText` give are fixed.
+- **Protocol 2 grows only as `PROTOCOL-2.md` section 6 allows**: new
+  members receivers ignore, new verbs used only when `describe` offers them.
+  A new frame type, or a change to the batch encoding, is a protocol 3.
+- **The v2 conformance suite gets stricter only** where it was passing a
+  connector that breaks a rule the documentation already states, noted in
+  `CHANGELOG.md` with the rule, as for v1.
+
+They live in this module rather than
 under a `/v2` module path, and they do not change anything this policy
 covers: package `connect` and process protocol 1 keep every promise above,
 the `process` package's additions are new members only, and a v1 connector or

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"time"
+	"unsafe"
 
 	"github.com/xogtatech/artio-connect/connectv2"
 )
@@ -38,11 +39,55 @@ const (
 
 const frameHeader = 5
 
-func appendFrame(dst []byte, typ byte, payload []byte) []byte {
-	dst = append(dst, typ, 0, 0, 0, 0)
-	binary.BigEndian.PutUint32(dst[len(dst)-4:], uint32(len(payload))) // #nosec G115 -- payloads are bounded far below 4 GiB: a batch by maxLine (64 MiB, serveOpen2), a schema or an error message by their size
+// errFrameTooLong is appendFrame's refusal of a payload over maxLine, which
+// the platform would refuse to read. The 4-byte length prefix could carry up
+// to 4 GiB; a longer payload's length would wrap, and the frame would be
+// misread rather than refused.
+var errFrameTooLong = fmt.Errorf("a frame payload is over the %d-byte frame limit", maxLine)
 
-	return append(dst, payload...)
+// appendFrame appends one frame, or refuses a payload longer than the
+// platform reads (maxLine), so a length prefix is never written that does
+// not match the payload.
+func appendFrame(dst []byte, typ byte, payload []byte) ([]byte, error) {
+	if len(payload) > maxLine {
+		return dst, fmt.Errorf("%w (%d bytes)", errFrameTooLong, len(payload))
+	}
+	dst = append(dst, typ, 0, 0, 0, 0)
+	binary.BigEndian.PutUint32(dst[len(dst)-4:], uint32(len(payload))) // #nosec G115 -- len(payload) is at most maxLine (64 MiB), checked above
+
+	return append(dst, payload...), nil
+}
+
+// maxDecoded bounds the memory one decoded batch frame may take: 8 times
+// the frame limit. A null costs one bit on the wire and a Valid entry and a
+// zero value in memory (up to 25 bytes), so without a bound a 64 MiB frame
+// of null bitmaps would decode to many gigabytes.
+const maxDecoded = 8 * maxLine
+
+// decodedSize is the most memory a batch of rows rows of schema s takes
+// decoded: per row and column a Valid entry and the column's value slot,
+// plus one copy of the payload, which string values are cut from. It is
+// computed from the schema and the row count alone, before anything is
+// allocated, and the encoding side holds itself to the same figure.
+func decodedSize(s connectv2.Schema, rows, payload int) uint64 {
+	var perRow uint64
+	for _, col := range s.Columns {
+		perRow++ // Valid
+		switch slotOf(col.Type) {
+		case slotBool:
+			perRow++
+		case slotInt, slotFloat:
+			perRow += 8
+		case slotText:
+			perRow += uint64(unsafe.Sizeof(""))
+		case slotBytes:
+			perRow += uint64(unsafe.Sizeof([]byte(nil)))
+		default:
+			perRow += uint64(unsafe.Sizeof(time.Time{}))
+		}
+	}
+
+	return uint64(rows)*perRow + uint64(payload) // #nosec G115 -- rows and payload are non-negative
 }
 
 // Kind codes in a batch frame: a check that both sides agree on the schema.
@@ -166,9 +211,16 @@ func encodeBatch(dst []byte, s connectv2.Schema, b *connectv2.Batch) []byte {
 type decoder struct {
 	schema connectv2.Schema
 	batch  *connectv2.Batch
+	// maxRows is the batch_rows the platform asked for: a frame of more
+	// rows breaks the protocol. 0 means the protocol's ceiling,
+	// maxBatchRows.
+	maxRows int
 }
 
-var errShortFrame = errors.New("the batch frame ends part way through a value")
+var (
+	errShortFrame = errors.New("the batch frame ends part way through a value")
+	errLongVarint = errors.New("the batch frame holds a length or count that overflows 64 bits")
+)
 
 // decode parses one batch frame's payload. Strings are substrings of one
 // copy of the payload and bytes are slices of data itself, so the batch is
@@ -180,7 +232,10 @@ func (d *decoder) decode(data []byte) (*connectv2.Batch, error) {
 	p := 0
 	uv := func() (uint64, error) {
 		n, k := binary.Uvarint(data[p:])
-		if k <= 0 {
+		if k < 0 {
+			return 0, errLongVarint
+		}
+		if k == 0 {
 			return 0, errShortFrame
 		}
 		p += k
@@ -207,10 +262,21 @@ func (d *decoder) decode(data []byte) (*connectv2.Batch, error) {
 	if rows64 == 0 || rows64 > uint64(len(data))*8 {
 		return nil, fmt.Errorf("a batch frame of %d bytes claims %d rows", len(data), rows64)
 	}
+	maxRows := d.maxRows
+	if maxRows <= 0 {
+		maxRows = maxBatchRows
+	}
+	if rows64 > uint64(maxRows) { // #nosec G115 -- maxRows is positive
+		return nil, fmt.Errorf("a batch frame of %d rows; at most %d were asked for", rows64, maxRows)
+	}
 	if cols != uint64(len(d.schema.Columns)) {
 		return nil, fmt.Errorf("a batch of %d columns for a schema of %d", cols, len(d.schema.Columns))
 	}
-	rows := int(rows64) // #nosec G115 -- rows64 is at most len(data)*8, checked above
+	rows := int(rows64) // #nosec G115 -- rows64 is at most maxRows, checked above
+	if size := decodedSize(d.schema, rows, len(data)); size > maxDecoded {
+		return nil, fmt.Errorf("a batch frame of %d bytes and %d rows would decode to %d bytes, over the %d-byte limit",
+			len(data), rows, size, maxDecoded)
+	}
 	if d.batch == nil {
 		d.batch = &connectv2.Batch{Columns: make([]connectv2.Vector, len(d.schema.Columns))}
 	}

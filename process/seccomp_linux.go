@@ -20,6 +20,13 @@ import (
 // that a C library falls back to clone, whose flags the filter can read:
 // clone with a namespace flag fails with EPERM. A syscall made through
 // another ABI than the platform's (i386 or x32 on amd64) kills the process.
+//
+// With unixOnly (a signed manifest's network "none"), socket() for any
+// address family but AF_UNIX also fails with EPERM: no TCP, no UDP, no raw,
+// packet or netlink socket. Landlock limits TCP by port but has no rules for
+// UDP, so this is what makes "none" mean no network. A socket inherited from
+// the platform would escape it; the platform passes the connector none (its
+// stdin, stdout and stderr are pipes).
 
 const (
 	retAllow = unix.SECCOMP_RET_ALLOW
@@ -38,7 +45,7 @@ const (
 	x32Flag = 0x40000000
 )
 
-func seccompFilter() []unix.SockFilter {
+func seccompFilter(unixOnly bool) []unix.SockFilter {
 	var f []unix.SockFilter
 	stmt := func(code uint16, k uint32) { f = append(f, unix.SockFilter{Code: code, K: k}) }
 	jeq := func(k uint32, jt, jf uint8) {
@@ -59,6 +66,13 @@ func seccompFilter() []unix.SockFilter {
 		jeq(nr, 0, 1)
 		ret(retEPERM)
 	}
+	if unixOnly {
+		jeq(sysSocket, 0, 4) // not socket: past the four below
+		load(offArg0)        // the address family
+		jeq(unix.AF_UNIX, 0, 1)
+		ret(retAllow)
+		ret(retEPERM)
+	}
 	jeq(sysClone3, 0, 1)
 	ret(retNOSYS)
 	jeq(sysClone, 0, 3)
@@ -72,8 +86,8 @@ func seccompFilter() []unix.SockFilter {
 
 // applySeccomp installs the filter on the calling thread. no_new_privs must
 // already be set.
-func applySeccomp() error {
-	f := seccompFilter()
+func applySeccomp(unixOnly bool) error {
+	f := seccompFilter(unixOnly)
 	prog := unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]}
 
 	return unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog)), 0, 0)

@@ -49,7 +49,9 @@ const (
 	secretTag = "artio-ed25519-secret" // #nosec G101 -- the key-file format's tag, not a credential
 )
 
-// Network modes a manifest may declare.
+// Network modes a manifest may declare. NetworkNone is no network: on
+// Linux, no socket but a Unix-domain one (seccomp). NetworkTCPPorts limits
+// TCP connect to the listed ports (Landlock) and leaves UDP open, for DNS.
 const (
 	NetworkAny      = "any"
 	NetworkNone     = "none"

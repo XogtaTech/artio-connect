@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	connect "github.com/xogtatech/artio-connect"
 	"github.com/xogtatech/artio-connect/connectv2"
@@ -89,13 +90,23 @@ func serveOpen2(ctx context.Context, reg connectv2.Registration, cfg connect.Con
 		if msg == "" {
 			msg = "the connector failed without saying why"
 		}
-		frame = appendFrame(frame[:0], frameError, []byte(msg))
+		var err2 error
+		if frame, err2 = appendFrame(frame[:0], frameError, []byte(msg)); err2 != nil {
+			// Refused, not cut silently: the frame says what happened and
+			// carries the message's start.
+			msg = fmt.Sprintf("the connector's error message is %d bytes, over the frame limit; it begins: %s",
+				len(msg), strings.ToValidUTF8(msg[:4096], ""))
+			frame, _ = appendFrame(frame[:0], frameError, []byte(msg)) // a few KiB: cannot be refused
+		}
 		_, _ = out.Write(frame)
 		_ = out.Flush()
 		return exitError
 	}
 	write := func(typ byte, payload []byte) bool {
-		frame = appendFrame(frame[:0], typ, payload)
+		var err error
+		if frame, err = appendFrame(frame[:0], typ, payload); err != nil {
+			return false // unreachable: every payload written is checked against maxLine first
+		}
 		if _, err := out.Write(frame); err != nil {
 			return false
 		}
@@ -123,6 +134,9 @@ func serveOpen2(ctx context.Context, reg connectv2.Registration, cfg connect.Con
 	if err != nil {
 		return fail(err)
 	}
+	if len(head) > maxLine {
+		return fail(fmt.Errorf("the schema is %d bytes as JSON, over the %d-byte frame limit", len(head), maxLine))
+	}
 	if !write(frameSchema, head) {
 		return exitError
 	}
@@ -149,6 +163,10 @@ func serveOpen2(ctx context.Context, reg connectv2.Registration, cfg connect.Con
 		if len(body) > maxLine {
 			return fail(fmt.Errorf("batch %d is %d bytes encoded, over the %d-byte frame limit; "+
 				"return smaller batches", n, len(body), maxLine))
+		}
+		if size := decodedSize(schema, b.Rows, len(body)); size > maxDecoded {
+			return fail(fmt.Errorf("batch %d would take %d bytes decoded, over the platform's %d-byte limit; "+
+				"return smaller batches", n, size, maxDecoded))
 		}
 		if !write(frameBatch, body) {
 			return exitError // the platform has gone; there is nobody to tell

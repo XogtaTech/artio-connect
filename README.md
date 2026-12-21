@@ -34,12 +34,12 @@ implemented by two connectors so far, both written by XogtaTech:
 contract gets in your way, open an issue: that is the feedback v1 has not had
 yet, and it shapes what v1 adds.
 
-**New, experimental: contract v2** ([`connectv2`](connectv2/)) — typed
-columnar batches, projection and filter pushdown, partitioned and resumable
-reads, each declared by the connector and tested by its own conformance
-suite. It sits beside v1 in this module and changes nothing about it; it is
-outside the v1 stability promise until a platform reads through it. See
-[Contract v2](#contract-v2-experimental).
+**Contract v2** ([`connectv2`](connectv2/)) — typed columnar batches,
+projection and filter pushdown, partitioned and resumable reads, each
+declared by the connector and tested by its own conformance suite. It sits
+beside v1 in this module, changes nothing about it, and is stable under the
+same policy: Artio's ingest host reads through it and both published
+connectors pass its suite. See [Contract v2](#contract-v2).
 
 ## A complete connector
 
@@ -377,10 +377,16 @@ per connector saying exactly what was applied:
   `/proc/self`, and paths listed in `ARTIO_CONNECTORS_SANDBOX_READ`; and
   writes only to a private temporary directory, which is also its `HOME`,
   `TMPDIR` and working directory. Not another process's `/proc` entry.
-- **Network, by port only** (Landlock ABI 4, kernel 6.7+): if a *signed*
-  manifest says `none` or `tcp-ports`, TCP connections go only to those
-  ports. Not hosts, and not UDP. An unsigned connector's network is not
-  restricted.
+- **Network**, if a *signed* manifest restricts it:
+  - `none` means no network: seccomp refuses `socket()` for every address
+    family but `AF_UNIX`, so no TCP, UDP, raw, packet or netlink socket can
+    be made (and Landlock ABI 4, kernel 6.7+, also denies TCP connect and
+    bind). Unix-domain sockets still work, limited by path where Landlock
+    handles that.
+  - `tcp-ports` limits TCP connections to the listed ports (Landlock ABI 4,
+    kernel 6.7+). By port, not host; **UDP is not restricted**, so that DNS
+    keeps working.
+  An unsigned connector's network is not restricted.
 - **seccomp, as a deny-list** (amd64, arm64): `ptrace`, `process_vm_*`,
   mounting, namespaces, `bpf`, kernel modules, keyrings, `io_uring` and other
   calls that reach into another process or the kernel fail. Everything else
@@ -388,8 +394,10 @@ per connector saying exactly what was applied:
 - **no_new_privs**, **no core dumps**.
 
 `ARTIO_CONNECTORS_SANDBOX=strict` refuses to run a connector unless Landlock
-and seccomp both apply (and Landlock's network rules, for a manifest that
-restricts the network); `=off` turns the sandbox off.
+and seccomp both apply (and Landlock's network rules, for a `tcp-ports`
+manifest); `=off` turns the sandbox off. Outside strict mode a `none`
+manifest on a kernel without seccomp gets Landlock's TCP denial only, and the
+log line says UDP was not restricted.
 
 **On macOS, Windows and the BSDs there is no sandbox**: signatures are
 checked, the environment is minimal and the credential travels on stdin, and
@@ -419,7 +427,7 @@ credential, as well as everything it checks in process.
 [`PROTOCOL.md`](PROTOCOL.md) is the protocol, written for implementing either
 side in another language.
 
-## Contract v2 (experimental)
+## Contract v2
 
 [`connectv2`](connectv2/) is the next contract, added beside v1 rather than
 replacing it. A v2 connector declares what it can do and hands over typed

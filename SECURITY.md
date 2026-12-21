@@ -69,9 +69,10 @@ A connector run as its own program (`process`) can be held to more:
 What that still leaves, stated plainly so nobody relies on more:
 
 - No sandbox at all on macOS, Windows or the BSDs.
-- The seccomp filter is a deny-list, not an allow-list. Network limits are by
-  TCP port, never by host, and UDP is not limited; an unsigned connector's
-  network is not limited at all.
+- The seccomp filter is a deny-list, not an allow-list. A `none` manifest
+  allows no socket but a Unix-domain one; a `tcp-ports` manifest limits TCP by
+  port, never by host, and does not limit UDP (DNS needs it). An unsigned
+  connector's network is not limited at all.
 - On kernels whose Landlock cannot handle Unix sockets by path, a connector
   can connect to any socket the account can reach (a Docker socket, say).
 - The sandbox does not hide the credential from the connector, which needs

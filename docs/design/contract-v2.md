@@ -1,10 +1,10 @@
 # Connector contract v2
 
-Status: **implemented, experimental.** The code is `connectv2/`,
+Status: **implemented, stable.** The code is `connectv2/`,
 `connectv2/memory/` and protocol 2 in `process/`; the normative wire
-description is [`PROTOCOL-2.md`](../../PROTOCOL-2.md). Nothing here is under the
-v1 stability promise until a platform reads through it (phase 2, below) and
-the API is declared stable in a release note.
+description is [`PROTOCOL-2.md`](../../PROTOCOL-2.md). The stabilisation
+criterion (section 6) is met, and `STABILITY.md` covers all of it from the
+first release after v1.4.0.
 
 ## 1. Where v1 stops
 
@@ -371,10 +371,16 @@ messages that a person might want to read remain JSON.
   with `"protocol": 2` for a kind it offered over 2; before, it refused
   every protocol other than 1, and only a platform that read `protocols` sends
   one.
-- **`connectv2` and protocol 2 are experimental**: they may change in a minor
-  release until declared stable. The stabilisation criterion is phase 2: the
-  ingest host reading through `connectv2`, and both published connectors
-  passing `connectv2.Verify`.
+- **`connectv2` and protocol 2 are stable** from the first release after
+  v1.4.0. The stabilisation criterion was phase 2: the ingest host reading
+  through `connectv2`, and both published connectors passing
+  `connectv2.Verify`. It is met: the ingest host reads through `connectv2` (artio-extract `connect
+  -contract=v2`, shipped in artio-ingest v1.7.x), and both published
+  connectors pass `connectv2.Verify` in their CI (artio-hana in process and
+  against HANA Express; artio-connector-mongodb in process, out of process
+  over protocol 2, and against MongoDB 8.0).
+  What phase 2 still lists for the host (typed Parquet columns, per-split
+  resume) is host work that needs nothing new from the contract.
 
 ## 7. Conformance suite v2
 
@@ -508,7 +514,8 @@ fields are untyped.
 
 When the host has shipped the v2 path and both connectors pass the v2 suite,
 release a minor version that drops "experimental" from `connectv2` and
-protocol 2 and brings them under `STABILITY.md`.
+protocol 2 and brings them under `STABILITY.md`. Done: the release after
+v1.4.0.
 
 ## 9. Out of scope, deliberately
 

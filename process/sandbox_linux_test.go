@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xogtatech/artio-connect/trust"
 )
@@ -159,23 +160,116 @@ func TestTheRegisteredConnectorRanSandboxed(t *testing.T) {
 	t.Errorf("the registered connector was not sandboxed; log:\n%s", forwarded.String())
 }
 
-// A signed manifest with network "none" denies every TCP connect.
-func TestNetworkNoneDeniesTCP(t *testing.T) {
-	requireSandbox(t, true)
+// udpListen is a UDP socket on loopback and a channel that receives the
+// first datagram that reaches it.
+func udpListen(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	got := make(chan struct{}, 1)
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			if _, _, err := pc.ReadFrom(buf); err != nil {
+				return
+			}
+			select {
+			case got <- struct{}{}:
+			default:
+			}
+		}
+	}()
+
+	return pc.LocalAddr().String(), got
+}
+
+func received(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(2 * time.Second):
+		return false
+	}
+}
+
+// A signed manifest with network "none" means no network: TCP and UDP are
+// both refused (seccomp refuses every socket but AF_UNIX), while a Unix
+// socket in its own directory still works. The control run, with the
+// sandbox off, shows the same probes succeeding.
+func TestNetworkNoneDeniesTCPAndUDP(t *testing.T) {
+	requireSandbox(t, false)
 	dir, exe := installed(t)
 	key, ring := throwawayKey(t)
 	sign(t, exe, key, trust.Capabilities{Network: trust.NetworkNone})
-	_, addr := listen(t)
-	found, err := LoadWith(dir, Options{TrustedKeys: ring})
+	_, tcp := listen(t)
+	udp, datagrams := udpListen(t)
+	options := map[string]string{"connect": tcp, "udp": udp, "unix": "probe.sock"}
+	run := func(mode SandboxMode) map[string]string {
+		t.Helper()
+		found, err := LoadWith(dir, Options{TrustedKeys: ring, Sandbox: mode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := probeRows(t, find(t, found, "test-probe"), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("sandbox %s: connect %q, udp %q, unix %q", mode, got["connect "+tcp], got["udp"], got["unix"])
+
+		return got
+	}
+
+	off := run(SandboxOff)
+	for _, k := range []string{"connect " + tcp, "udp", "unix"} {
+		if off[k] != "ok" {
+			t.Errorf("sandbox off: %s gave %q; the probe is broken, not the sandbox proven", k, off[k])
+		}
+	}
+	if !received(datagrams) {
+		t.Fatal("sandbox off: the UDP datagram never arrived; the probe proves nothing")
+	}
+
+	on := run(SandboxStrict)
+	for _, k := range []string{"connect " + tcp, "udp"} {
+		if !strings.Contains(on[k], "operation not permitted") {
+			t.Errorf("network none: %s gave %q, want operation not permitted", k, on[k])
+		}
+	}
+	if received(datagrams) {
+		t.Error("network none: a UDP datagram reached the listener")
+	}
+	if on["unix"] != "ok" {
+		t.Errorf("network none: a Unix socket in its own directory gave %q; it should be allowed", on["unix"])
+	}
+	if !strings.Contains(forwarded.String(), "network none (seccomp: no socket but AF_UNIX") {
+		t.Error("the load did not log network none as applied")
+	}
+}
+
+// tcp-ports leaves UDP open, so that DNS keeps working; the log line says
+// so. This pins the documented behaviour.
+func TestTCPPortsLeavesUDPAndSaysSo(t *testing.T) {
+	requireSandbox(t, true)
+	dir, exe := installed(t)
+	key, ring := throwawayKey(t)
+	sign(t, exe, key, trust.Capabilities{Network: trust.NetworkTCPPorts, TCPPorts: []uint16{443}})
+	udp, datagrams := udpListen(t)
+	found, err := LoadWith(dir, Options{TrustedKeys: ring, Sandbox: SandboxStrict})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := probeRows(t, find(t, found, "test-probe"), map[string]string{"connect": addr})
+	got, err := probeRows(t, find(t, found, "test-probe"), map[string]string{"udp": udp})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got["connect "+addr], "permission denied") {
-		t.Errorf("network none: connect gave %q", got["connect "+addr])
+	if got["udp"] != "ok" || !received(datagrams) {
+		t.Errorf("tcp-ports: udp gave %q; tcp-ports does not restrict UDP", got["udp"])
+	}
+	if !strings.Contains(forwarded.String(), "UDP not restricted") {
+		t.Error("the load did not log that UDP is not restricted")
 	}
 }
 
@@ -203,7 +297,7 @@ func TestSandboxReadGrantsAPath(t *testing.T) {
 }
 
 func TestSeccompFilterShape(t *testing.T) {
-	f := seccompFilter()
+	f := seccompFilter(true)
 	if len(f) > 4096 {
 		t.Fatalf("filter has %d instructions; the kernel allows 4096", len(f))
 	}
