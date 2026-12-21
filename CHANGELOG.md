@@ -3,6 +3,11 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+- CONTRIBUTING.md says what `ci/check.sh` needs from the network, and how to run
+  it air-gapped.
+
 ## v1.5.0
 
 ### Added — a connector reports its transport on the plan
