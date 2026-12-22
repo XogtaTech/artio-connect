@@ -57,9 +57,14 @@ const (
 	// it can of the rest — truncate(2) and read-only O_TRUNC opens refused
 	// before ABI 3, signals only to the connector's own process before ABI 6,
 	// no Unix socket before ABI 9. Device ioctls before ABI 5 stay
-	// unrestricted. Every load logs a warning naming the kernel's ABI and
-	// each right not enforced, and Connector.Sandbox records them. On ABI 6
-	// or later it is strict. Outside Linux it refuses every connector.
+	// unrestricted. Connector.Sandbox records each right not enforced and
+	// each one seccomp stands in for. On ABI 6 or later it is strict.
+	// Outside Linux it refuses every connector.
+	//
+	// The platform logs one WARNING for it, the first time a connector is
+	// loaded, naming the kernel's ABI and only the rights that ABI leaves to
+	// seccomp or leaves unenforced (on ABI 6 to 8, RESOLVE_UNIX alone, as in
+	// strict; from ABI 9, none, and no warning).
 	SandboxStrictDegraded
 )
 
@@ -105,6 +110,15 @@ type Options struct {
 	// SandboxRead are further absolute paths a sandboxed connector may
 	// read.
 	SandboxRead []string
+
+	// MaxScriptBytes is the largest verified "#!" script connector the
+	// platform runs; 0 is DefaultMaxScriptBytes. On Linux each run copies
+	// the script into a sealed in-memory file, so this bounds the memory a
+	// run can take for it. A larger script is refused with
+	// ErrScriptTooLarge, at load and, on Linux, by every run's copy. It is
+	// the platform's own setting: no environment variable or connector
+	// changes it.
+	MaxScriptBytes int64
 
 	// DigestsPinned says the platform has already checked every candidate
 	// against digests of its own (artio-extract's ARTIO_CONNECTORS_ALLOW),
@@ -186,6 +200,79 @@ type executable struct {
 	// here: each run gives the interpreter a verified copy of the script
 	// (see verified.go). Nil for a program, and when nothing was verified.
 	interp []string
+
+	// maxScript bounds the copy of a verified script each run makes
+	// (Options.MaxScriptBytes).
+	maxScript int64
+}
+
+// strictLandlockABI is the Landlock ABI strict mode needs (Linux 6.12).
+const strictLandlockABI = 6
+
+// DefaultMaxScriptBytes is Options.MaxScriptBytes when it is 0: 16 MiB, far
+// more than any script connector needs.
+const DefaultMaxScriptBytes int64 = 16 << 20
+
+// ErrScriptTooLarge is the error, wrapped, for a verified script connector
+// larger than Options.MaxScriptBytes.
+var ErrScriptTooLarge = errors.New("the script connector is larger than Options.MaxScriptBytes allows")
+
+func (o Options) maxScriptBytes() int64 {
+	if o.MaxScriptBytes > 0 {
+		return o.MaxScriptBytes
+	}
+
+	return DefaultMaxScriptBytes
+}
+
+func scriptTooLarge(size, limit int64) error {
+	return fmt.Errorf("%w: more than %d bytes (%d)", ErrScriptTooLarge, limit, size)
+}
+
+// degradedWarned holds the strict-degraded warnings already logged: each is
+// logged once per process, not once per connector, since what it names is
+// the kernel's and the same for every connector.
+var (
+	degradedMu     sync.Mutex
+	degradedWarned = map[string]bool{}
+)
+
+// degradedWarning is the strict-degraded startup warning for report: the
+// kernel's Landlock ABI and only the rights that ABI leaves to seccomp or
+// leaves unenforced. "" when there are none (ABI 9 or later).
+func degradedWarning(report SandboxReport) string {
+	if report.Mode != SandboxStrictDegraded.String() || len(report.NotEnforced)+len(report.Substituted) == 0 {
+		return ""
+	}
+	var parts []string
+	if len(report.NotEnforced) > 0 {
+		parts = append(parts, "NOT enforced: "+strings.Join(report.NotEnforced, "; "))
+	}
+	if len(report.Substituted) > 0 {
+		parts = append(parts, "enforced by seccomp instead of Landlock: "+strings.Join(report.Substituted, "; "))
+	}
+	same := ""
+	if len(report.NotEnforced) == 0 && report.LandlockABI >= strictLandlockABI {
+		same = " (the same as strict on this kernel)"
+	}
+
+	return fmt.Sprintf("WARNING: %s=strict-degraded on Landlock ABI %d%s, for every connector: %s",
+		SandboxEnv, report.LandlockABI, same, strings.Join(parts, "; "))
+}
+
+// warnDegraded logs report's strict-degraded warning, once per process.
+func warnDegraded(report SandboxReport) {
+	w := degradedWarning(report)
+	if w == "" {
+		return
+	}
+	degradedMu.Lock()
+	seen := degradedWarned[w]
+	degradedWarned[w] = true
+	degradedMu.Unlock()
+	if !seen {
+		logLine(w)
+	}
 }
 
 // unsignedWarning is printed once per process when connectors run without
@@ -218,6 +305,12 @@ func prepare(path string, opts Options) (*executable, error) {
 				return nil, fmt.Errorf("connector %s is refused, and was not run: %w", path, err)
 			}
 			x.interp = interp
+			if info, err := os.Stat(path); err != nil {
+				return nil, fmt.Errorf("connector %s: %w", path, err)
+			} else if limit := opts.maxScriptBytes(); info.Size() > limit {
+				return nil, fmt.Errorf("connector %s is refused, and was not run: %w", path, scriptTooLarge(info.Size(), limit))
+			}
+			x.maxScript = opts.maxScriptBytes()
 			sig += fmt.Sprintf("; script, run by %s", strings.Join(interp, " "))
 		}
 	} else if !opts.DigestsPinned {
@@ -232,22 +325,9 @@ func prepare(path string, opts Options) (*executable, error) {
 	}
 	x.box, x.report = box, report
 	logLine(fmt.Sprintf("connector %s: %s; %s", filepath.Base(path), sig, report.Note))
-	if opts.Sandbox == SandboxStrictDegraded && len(report.NotEnforced)+len(report.Substituted) > 0 {
-		logLine(fmt.Sprintf("WARNING: connector %s runs in %s=strict-degraded on Landlock ABI %d: "+
-			"NOT enforced: %s; enforced by seccomp instead of Landlock: %s",
-			filepath.Base(path), SandboxEnv, report.LandlockABI,
-			orNone(report.NotEnforced), orNone(report.Substituted)))
-	}
+	warnDegraded(report)
 
 	return x, nil
-}
-
-func orNone(items []string) string {
-	if len(items) == 0 {
-		return "none"
-	}
-
-	return strings.Join(items, "; ")
 }
 
 func logLine(s string) {
@@ -294,7 +374,7 @@ func (x *executable) command(verb, dir string, env []string) (*exec.Cmd, func(),
 		return plainCommand(x.path, argv, env), done, nil
 
 	case x.interp != nil && scriptByDescriptor:
-		f, err := sealedCopy(x.path, x.sum)
+		f, err := sealedCopy(x.path, x.sum, x.maxScript)
 		if err != nil {
 			return nil, nil, err
 		}

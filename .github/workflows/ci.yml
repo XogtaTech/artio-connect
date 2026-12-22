@@ -121,7 +121,30 @@ jobs:
       - name: sandbox denial evidence
         run: |
           uname -r
-          go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCPAndUDP|TestTCPPortsLeavesUDPAndSaysSo|TestTheRightsTheLogLineClaimsHoldOnThisKernel|TestAVerifiedScriptIsASealedCopy|TestStrictDegradedOnThisKernel' -count=1 -v
+          go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCPAndUDP|TestTCPPortsLeavesUDPAndSaysSo|TestTheRightsTheLogLineClaimsHoldOnThisKernel|TestAVerifiedScriptIsASealedCopy|TestStrictDegradedOnThisKernel|TestStrictDegradedWarnsOnceNamingOnlyItsRights|TestAScriptOverTheLimitIsRefused' -count=1 -v
+        env:
+          GOTOOLCHAIN: local
+          ARTIO_REQUIRE_SANDBOX: "1"
+
+      # The adversarial suite: a hostile connector tries to escape (read and
+      # write outside its grant, truncate, exec another program, TCP, UDP,
+      # netlink and Unix sockets, signal and ptrace its parent, ioctl) under
+      # on, strict-degraded and strict, as this kernel and as each older
+      # Landlock ABI it can apply. Each attempt is denied, or recorded as not
+      # enforced in Connector.Sandbox where that level documents it. It runs
+      # in ci/check.sh too; here, verbose, the log shows each attempt, and
+      # the step fails if the suite skipped or did not run.
+      - name: adversarial connector suite
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/adversarial.log"
+          go test ./process/ -run '^TestAHostileConnector$' -count=1 -v 2>&1 | tee "$out"
+          skipped=$(grep -c -e '--- SKIP' "$out" || true)
+          passed=$(grep -c -e '^--- PASS: TestAHostileConnector ' "$out" || true)
+          if [ "$skipped" != 0 ] || [ "$passed" != 1 ]; then
+            echo "the adversarial suite skipped ($skipped) or did not pass ($passed)" >&2
+            exit 1
+          fi
         env:
           GOTOOLCHAIN: local
           ARTIO_REQUIRE_SANDBOX: "1"

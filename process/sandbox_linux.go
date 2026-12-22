@@ -122,8 +122,10 @@ func (p *sandboxPlan) command(exe string, argv []string, dir string, env []strin
 const scriptByDescriptor = true
 
 // sealedCopy copies the file at path into a memfd, seals it against every
-// change, hashes the sealed bytes and returns it when that is want.
-func sealedCopy(path, want string) (*os.File, error) {
+// change, hashes the sealed bytes and returns it when that is want. It
+// copies at most limit bytes: a larger file is refused with
+// ErrScriptTooLarge before more than that is held in memory.
+func sealedCopy(path, want string, limit int64) (*os.File, error) {
 	const name = "artio-connector-script"
 	flags := unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
 	fd, err := unix.MemfdCreate(name, flags|unix.MFD_NOEXEC_SEAL) // never executed: the interpreter reads it
@@ -140,9 +142,14 @@ func sealedCopy(path, want string) (*os.File, error) {
 		return nil, err
 	}
 	defer src.Close()
-	if _, err := io.Copy(f, src); err != nil {
+	n, err := io.Copy(f, io.LimitReader(src, limit+1))
+	if err != nil {
 		_ = f.Close()
 		return nil, err
+	}
+	if n > limit {
+		_ = f.Close()
+		return nil, scriptTooLarge(n, limit)
 	}
 	seals := unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE
 	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, seals); err != nil {
@@ -320,7 +327,7 @@ var landlockRights = []landlockRight{
 // runs on the kernels enterprise distributions ship rather than only the
 // newest; from ABI 9 Landlock limits them by path.
 const (
-	strictABI    = 6
+	strictABI    = strictLandlockABI
 	strictKernel = "6.12"
 )
 

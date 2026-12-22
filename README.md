@@ -434,8 +434,10 @@ the rest:
 | signal scoping (ABI 6) | `kill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo` only to the connector's own pid; `tkill`, `pidfd_send_signal` refused | yes, and narrower: a connector cannot signal its own child processes, nor a child itself (seccomp cannot see the process tree) |
 | abstract-socket scoping (ABI 6), Unix sockets by path (ABI 9) | no Unix socket at all, as in strict | yes, and narrower |
 
-Every load logs a `WARNING:` line naming the kernel's Landlock ABI, each right
-not enforced and each one seccomp stands in for, and `Connector.Sandbox`
+The platform logs one `WARNING:` line, at the first load, naming the
+kernel's Landlock ABI and only the rights that ABI leaves unenforced or to
+seccomp (on ABI 6 to 8, `RESOLVE_UNIX` alone, as strict does; from ABI 9
+none, and no warning), and `Connector.Sandbox`
 (`process.SandboxReport`) records the mode, the ABI and the same lists for a
 platform's run evidence. On Landlock ABI 6 or later it is the same as strict.
 
@@ -476,7 +478,9 @@ through is executed; elsewhere a copy in the run's private 0700 directory is
 hashed and executed. A signed `#!` script runs as a verified copy under the
 interpreter its signed first line names, resolved to an absolute path at
 load (`#!/usr/bin/env NAME` included); on Linux that copy is a sealed memfd
-nothing can change. Replacing or renaming the file after the check changes
+nothing can change, of at most `process.Options.MaxScriptBytes` (16 MiB by
+default; a larger script is refused with `process.ErrScriptTooLarge`, at load
+and by the copy, which never holds more than the limit). Replacing or renaming the file after the check changes
 nothing. What remains is a process that can **write** the installed file:
 on Linux the executed descriptor is that file, so such a process could
 rewrite it in place between the check and the exec (and, elsewhere, could

@@ -32,7 +32,7 @@ const descriptorPath = ""
 // verified copy in the run's private directory.
 const scriptByDescriptor = false
 
-func sealedCopy(path, want string) (*os.File, error) {
+func sealedCopy(path, want string, limit int64) (*os.File, error) {
 	panic("unreachable: no memfd outside Linux")
 }
 
