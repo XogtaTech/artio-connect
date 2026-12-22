@@ -39,6 +39,11 @@ type Connector struct {
 	// Path is the executable, absolute.
 	Path string
 
+	// Sandbox is what every run of the executable is confined by, decided
+	// at load: the mode, the kernel's Landlock ABI, and each restriction not
+	// enforced. A platform records it in its run evidence.
+	Sandbox SandboxReport
+
 	// V2, when not nil, is the kind's native v2 side, read over process
 	// protocol 2: the executable's describe offered protocol 2 and a v2
 	// entry for the kind. RegisterDir gives it to connectv2.Upgrade, so a v2
@@ -208,7 +213,7 @@ func describe(x *executable) ([]Connector, error) {
 			return nil, fmt.Errorf("connector %s lists kind %s twice", path, d.Kind)
 		}
 		seen[d.Kind] = true
-		c := Connector{Registration: registration(x, d), Path: path}
+		c := Connector{Registration: registration(x, d), Path: path, Sandbox: x.report}
 		if d.V2 != nil && speaks(reply.Protocols, Protocol2) {
 			r2 := registration2(x, d, c.Registration)
 			c.V2 = &r2

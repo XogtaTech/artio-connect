@@ -308,7 +308,25 @@ when it loads a connector is what every run of it gets.
   kernel before 7.1, the enterprise distributions' included; the seccomp
   rule is the stronger of the two (it also takes the connector's own Unix
   sockets), and from ABI 9 Landlock's narrower rule is used. On a non-Linux
-  OS strict refuses everything. There is no other downgrade than `on`.
+  OS strict refuses everything.
+- `strict-degraded`: strict for a kernel below ABI 6, chosen by the
+  operator by name and never selected automatically (an unknown or empty
+  value is never it). It needs Landlock, seccomp and, for a `"tcp-ports"`
+  manifest, ABI 4; it applies every Landlock right the kernel has, and
+  seccomp stands in where a rule can: before ABI 3, `truncate(2)` fails
+  (`ftruncate` and `O_TRUNC` need a writable descriptor, which Landlock
+  confines to the private directory); before ABI 6, `kill`, `tgkill`,
+  `rt_sigqueueinfo` and `rt_tgsigqueueinfo` reach only the connector's own
+  pid (the launcher's, kept across `exec`) and `tkill` and
+  `pidfd_send_signal` fail, which is narrower than Landlock's scope (no
+  signal to its own children, and a child cannot signal itself), because
+  seccomp cannot see the process tree; before ABI 9, no Unix socket, as in
+  strict. Before ABI 5 device `ioctl`s are **not** enforced: seccomp
+  cannot tell a device's descriptor from another. Every load logs a
+  `WARNING:` naming the kernel's ABI, what is not enforced and what seccomp
+  stands in for, and `process.Connector.Sandbox` (`SandboxReport`) records
+  the mode, the ABI and both lists, for the platform's run evidence. On ABI
+  6 or later it is strict. On a non-Linux OS it refuses everything.
 - `off`: run as before. For a connector that needs filesystem access the
   sandbox denies, prefer `ARTIO_CONNECTORS_SANDBOX_READ`.
 

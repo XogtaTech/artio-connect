@@ -12,6 +12,14 @@ const (
 	sysSocket = unix.SYS_SOCKET
 
 	sysSocketpair = unix.SYS_SOCKETPAIR
+
+	sysTruncate         = unix.SYS_TRUNCATE
+	sysKill             = unix.SYS_KILL
+	sysTkill            = unix.SYS_TKILL
+	sysTgkill           = unix.SYS_TGKILL
+	sysRtSigqueueinfo   = unix.SYS_RT_SIGQUEUEINFO
+	sysRtTgsigqueueinfo = unix.SYS_RT_TGSIGQUEUEINFO
+	sysPidfdSendSignal  = unix.SYS_PIDFD_SEND_SIGNAL
 )
 
 // deniedSyscalls are the syscalls the filter refuses with EPERM, besides

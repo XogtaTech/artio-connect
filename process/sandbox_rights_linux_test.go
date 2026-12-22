@@ -96,7 +96,8 @@ func TestStrictNeedsEveryRightItPromises(t *testing.T) {
 			t.Run(fmt.Sprintf("ABI %d/%s", abi, c.Network), func(t *testing.T) {
 				k := supportAt(abi)
 				fakeKernel(t, k)
-				p, note, err := planSandbox("/opt/artio/connectors/artio-connector-x", c, true, Options{Sandbox: SandboxStrict})
+				p, rep, err := planSandbox("/opt/artio/connectors/artio-connector-x", c, true, Options{Sandbox: SandboxStrict})
+				note := rep.Note
 				if abi < strictABI {
 					if err == nil {
 						t.Fatalf("strict ran on ABI %d: %s", abi, note)
@@ -116,6 +117,8 @@ func TestStrictNeedsEveryRightItPromises(t *testing.T) {
 						switch {
 						case r.bits == llResolveUnix && abi > 0:
 							// Closed by seccomp: not a reason to refuse.
+						case r.set == rightNet && c.Network != trust.NetworkTCPPorts:
+							// No ports to enforce.
 						case r.abi > abi && !named:
 							t.Errorf("the refusal does not name %s and what it leaves: %s", r.name, msg)
 						case r.abi <= abi && strings.Contains(msg, r.name):
@@ -170,7 +173,8 @@ func TestOnModeNamesWhatIsNotRestricted(t *testing.T) {
 		t.Run(fmt.Sprintf("ABI %d", abi), func(t *testing.T) {
 			fakeKernel(t, supportAt(abi))
 			caps := trust.Capabilities{Network: trust.NetworkTCPPorts, TCPPorts: []uint16{443}}
-			p, note, err := planSandbox("/x/artio-connector-x", caps, true, Options{})
+			p, rep, err := planSandbox("/x/artio-connector-x", caps, true, Options{})
+			note := rep.Note
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,18 +193,28 @@ func TestOnModeNamesWhatIsNotRestricted(t *testing.T) {
 // The network part of the log line says plainly when nothing limits it.
 func TestTheLogLineSaysWhenTheNetworkIsUnrestricted(t *testing.T) {
 	fakeKernel(t, supportAt(6))
-	_, note, _ := planSandbox("/x/artio-connector-x", trust.Capabilities{}, false, Options{})
+	note := planNote(t, trust.Capabilities{}, false)
 	if !strings.Contains(note, "network NOT restricted (unsigned connector: no signed manifest limits it)") {
 		t.Errorf("unsigned: %s", note)
 	}
-	_, note, _ = planSandbox("/x/artio-connector-x", trust.Capabilities{Network: trust.NetworkAny}, true, Options{})
+	note = planNote(t, trust.Capabilities{Network: trust.NetworkAny}, true)
 	if !strings.Contains(note, "network NOT restricted (its signed manifest says any)") {
 		t.Errorf("signed any: %s", note)
 	}
-	_, note, _ = planSandbox("/x/artio-connector-x", trust.Capabilities{Network: trust.NetworkTCPPorts, TCPPorts: []uint16{1}}, true, Options{})
+	note = planNote(t, trust.Capabilities{Network: trust.NetworkTCPPorts, TCPPorts: []uint16{1}}, true)
 	if strings.Contains(note, "network NOT restricted") {
 		t.Errorf("tcp-ports: %s", note)
 	}
+}
+
+func planNote(t *testing.T, caps trust.Capabilities, signed bool) string {
+	t.Helper()
+	_, rep, err := planSandbox("/x/artio-connector-x", caps, signed, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return rep.Note
 }
 
 // runFilter evaluates a classic BPF seccomp filter against one syscall, as
@@ -279,7 +293,7 @@ func TestSeccompFilterPerPlan(t *testing.T) {
 		{true, true}:   {P, P, A, P, P, P, A, N, A},
 	}
 	for mode, results := range want {
-		f := seccompFilter(mode[0], mode[1])
+		f := seccompFilter(filterRules{unixOnly: mode[0], noUnix: mode[1]})
 		for i, c := range calls {
 			if got := runFilter(t, f, auditArch, c.nr, c.args...); got != results[i] {
 				t.Errorf("unixOnly %v noUnix %v: %s gave %#x, want %#x", mode[0], mode[1], c.name, got, results[i])
@@ -482,5 +496,227 @@ func TestAVerifiedScriptIsASealedCopy(t *testing.T) {
 	sum, err := trust.ReaderSHA256(io.NewSectionReader(f, 0, 1<<30))
 	if err != nil || sum != x.sum {
 		t.Errorf("the sealed copy hashes to %s (%v), want the verified %s", sum, err, x.sum)
+	}
+}
+
+// strict-degraded, on a fake kernel at each ABI: it refuses without
+// Landlock, seccomp, or (for a tcp-ports manifest) network rules; otherwise
+// it runs with seccomp standing in for truncation before ABI 3, signals
+// before ABI 6 and Unix sockets before ABI 9, records device ioctls before
+// ABI 5 as not enforced, and from ABI 6 is strict.
+func TestStrictDegradedPerABI(t *testing.T) {
+	caps := []trust.Capabilities{{}, {Network: trust.NetworkNone}, {Network: trust.NetworkTCPPorts, TCPPorts: []uint16{443}}}
+	for abi := 0; abi <= 10; abi++ {
+		for _, c := range caps {
+			t.Run(fmt.Sprintf("ABI %d/%s", abi, c.Network), func(t *testing.T) {
+				fakeKernel(t, supportAt(abi))
+				p, rep, err := planSandbox("/x/artio-connector-x", c, true, Options{Sandbox: SandboxStrictDegraded})
+				if abi == 0 || (c.Network == trust.NetworkTCPPorts && abi < 4) {
+					if err == nil || !strings.Contains(err.Error(), "strict-degraded needs Landlock, seccomp and") {
+						t.Fatalf("got %v, want strict-degraded refused", err)
+					}
+					if abi > 0 && !strings.Contains(err.Error(), "LANDLOCK_ACCESS_NET_CONNECT_TCP") {
+						t.Errorf("the refusal does not name the network right: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if p.NoTruncate != (abi < 3) || p.OwnSignals != (abi < 6) || p.NoUnix != (abi < 9) {
+					t.Errorf("NoTruncate %v OwnSignals %v NoUnix %v on ABI %d", p.NoTruncate, p.OwnSignals, p.NoUnix, abi)
+				}
+				if rep.Mode != "strict-degraded" || rep.LandlockABI != abi || !rep.Seccomp {
+					t.Errorf("report %+v", rep)
+				}
+				wantNot := 0
+				if abi < 5 {
+					wantNot = 1
+				}
+				if len(rep.NotEnforced) != wantNot || (wantNot == 1 && !strings.Contains(rep.NotEnforced[0], "LANDLOCK_ACCESS_FS_IOCTL_DEV")) {
+					t.Errorf("not enforced on ABI %d: %q", abi, rep.NotEnforced)
+				}
+				for name, lacking := range map[string]bool{
+					"LANDLOCK_ACCESS_FS_TRUNCATE":         abi < 3,
+					"LANDLOCK_SCOPE_SIGNAL":               abi < 6,
+					"LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET": abi < 6,
+					"LANDLOCK_ACCESS_FS_RESOLVE_UNIX":     abi < 9,
+				} {
+					if got := strings.Contains(strings.Join(rep.Substituted, "\n"), name); got != lacking {
+						t.Errorf("ABI %d: %s substituted %v, want %v", abi, name, got, lacking)
+					}
+				}
+				if !strings.HasPrefix(rep.Note, "sandbox (strict-degraded): ") {
+					t.Errorf("note %q", rep.Note)
+				}
+			})
+		}
+	}
+	k := supportAt(4)
+	k.seccomp = false
+	fakeKernel(t, k)
+	if _, _, err := planSandbox("/x/artio-connector-x", trust.Capabilities{}, true, Options{Sandbox: SandboxStrictDegraded}); err == nil ||
+		!strings.Contains(err.Error(), "seccomp") {
+		t.Errorf("without seccomp: %v", err)
+	}
+}
+
+// strict-degraded is chosen only by name: the default and strict never
+// degrade, and the setting parses.
+func TestStrictDegradedIsNeverChosenForYou(t *testing.T) {
+	if m, err := ParseSandboxMode("strict-degraded"); err != nil || m != SandboxStrictDegraded || m.String() != "strict-degraded" {
+		t.Fatalf("got %v, %v", m, err)
+	}
+	t.Setenv(SandboxEnv, "")
+	if o, err := OptionsFromEnv(); err != nil || o.Sandbox != SandboxOn {
+		t.Fatalf("default: %v, %v", o.Sandbox, err)
+	}
+	fakeKernel(t, supportAt(2))
+	if _, _, err := planSandbox("/x/artio-connector-x", trust.Capabilities{}, true, Options{Sandbox: SandboxStrict}); err == nil ||
+		!strings.Contains(err.Error(), "strict-degraded") {
+		t.Errorf("strict on ABI 2 must refuse and name the explicit choice: %v", err)
+	}
+	p, _, err := planSandbox("/x/artio-connector-x", trust.Capabilities{}, true, Options{})
+	if err != nil || p.NoTruncate || p.OwnSignals || p.NoUnix {
+		t.Errorf("the default mode took strict-degraded's rules: %+v, %v", p, err)
+	}
+}
+
+// The rules strict-degraded adds, evaluated as the kernel would.
+func TestSeccompFilterDegradedRules(t *testing.T) {
+	if auditArch == 0 {
+		t.Skip("no filter for this architecture")
+	}
+	const self = 4242
+	f := seccompFilter(filterRules{noTruncate: true, signalPid: self})
+	A, P := uint32(retAllow), uint32(retEPERM)
+	cases := []struct {
+		name string
+		nr   uint32
+		args []uint64
+		want uint32
+	}{
+		{"truncate", sysTruncate, nil, P},
+		{"ftruncate", unix.SYS_FTRUNCATE, nil, A},
+		{"kill(self)", sysKill, []uint64{self}, A},
+		{"kill(other)", sysKill, []uint64{99}, P},
+		{"kill(0): its process group", sysKill, []uint64{0}, P},
+		{"kill(-1): every process", sysKill, []uint64{0xffffffff}, P},
+		{"tgkill(self, tid)", sysTgkill, []uint64{self, 7}, A},
+		{"tgkill(other)", sysTgkill, []uint64{99, 99}, P},
+		{"tkill", sysTkill, []uint64{self}, P},
+		{"rt_sigqueueinfo(self)", sysRtSigqueueinfo, []uint64{self}, A},
+		{"rt_tgsigqueueinfo(other)", sysRtTgsigqueueinfo, []uint64{99}, P},
+		{"pidfd_send_signal", sysPidfdSendSignal, nil, P},
+		{"getpid", unix.SYS_GETPID, nil, A},
+	}
+	for _, c := range cases {
+		if got := runFilter(t, f, auditArch, c.nr, c.args...); got != c.want {
+			t.Errorf("%s gave %#x, want %#x", c.name, got, c.want)
+		}
+	}
+	// Without the rules, none of it is refused.
+	plain := seccompFilter(filterRules{})
+	for _, c := range []struct {
+		nr   uint32
+		args []uint64
+	}{{sysTruncate, nil}, {sysKill, []uint64{99}}, {sysTkill, nil}} {
+		if got := runFilter(t, plain, auditArch, c.nr, c.args...); got != A {
+			t.Errorf("default filter refused %d: %#x", c.nr, got)
+		}
+	}
+}
+
+// strict-degraded on this machine's real kernel, planned for an older one:
+// the Landlock rights of each lower ABI the kernel can apply, with the
+// seccomp stand-ins, applied for real. The connector runs, and what the
+// stand-ins cover is denied; what it records and warns names the ABI.
+func TestStrictDegradedOnThisKernel(t *testing.T) {
+	real := requireSandbox(t, false)
+	dir, _ := installed(t)
+	victim := filepath.Join(t.TempDir(), "platform-data")
+	pathSock := filepath.Join(t.TempDir(), "service.sock")
+	pl, err := net.Listen("unix", pathSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pl.Close() })
+	abstract := "artio-connect-degraded-" + strconv.Itoa(os.Getpid())
+	al, err := net.Listen("unix", "@"+abstract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { al.Close() })
+	options := map[string]string{
+		"truncate": victim, "trunc_open": victim, "kill": strconv.Itoa(os.Getpid()),
+		"signal_self": "1", "create_tmp": "1", "write_tmp": "1",
+		"unix_connect": pathSock, "abstract": abstract,
+	}
+	for _, abi := range []int{1, 2, 3, 4, 5, 6} {
+		if abi > real.abi {
+			continue
+		}
+		t.Run(fmt.Sprintf("as ABI %d", abi), func(t *testing.T) {
+			fakeKernel(t, supportAt(abi))
+			// The control: the default mode, planned for the same ABI, leaves
+			// the holes the stand-ins close.
+			if abi < 3 {
+				if err := os.WriteFile(victim, []byte("must survive"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				found, err := LoadWith(dir, Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				on, err := probeRows(t, find(t, found, "test-probe"), map[string]string{"truncate": victim, "kill": strconv.Itoa(os.Getpid())})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if on["truncate"] != "ok" || on["kill"] != "ok" {
+					t.Errorf("sandbox on as ABI %d: %v; the stand-ins are proven only if these are holes without them", abi, on)
+				}
+				if b, _ := os.ReadFile(victim); len(b) != 0 {
+					t.Error("truncate(2) did not truncate under Landlock without its truncate right")
+				}
+			}
+			if err := os.WriteFile(victim, []byte("must survive"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := len(forwarded.String())
+			found, err := LoadWith(dir, Options{Sandbox: SandboxStrictDegraded})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := find(t, found, "test-probe")
+			got, err := probeRows(t, c, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("strict-degraded as ABI %d: %v", abi, got)
+			denied := func(k string) bool {
+				return strings.Contains(got[k], "permission denied") || strings.Contains(got[k], "operation not permitted")
+			}
+			for _, k := range []string{"truncate", "kill", "unix_connect", "abstract"} {
+				if !denied(k) {
+					t.Errorf("%s gave %q, want denied", k, got[k])
+				}
+			}
+			for _, k := range []string{"signal_self", "create_tmp", "write_tmp"} {
+				if got[k] != "ok" {
+					t.Errorf("%s gave %q; it should be allowed", k, got[k])
+				}
+			}
+			if b, _ := os.ReadFile(victim); string(b) != "must survive" {
+				t.Error("the connector truncated a file outside its directory")
+			}
+			if c.Sandbox.Mode != "strict-degraded" || c.Sandbox.LandlockABI != abi {
+				t.Errorf("Connector.Sandbox %+v", c.Sandbox)
+			}
+			log := forwarded.String()[before:]
+			warning := fmt.Sprintf("WARNING: connector %s runs in %s=strict-degraded on Landlock ABI %d", filepath.Base(connectorPath), SandboxEnv, abi)
+			if !strings.Contains(log, warning) {
+				t.Errorf("no warning %q in:\n%s", warning, log)
+			}
+		})
 	}
 }

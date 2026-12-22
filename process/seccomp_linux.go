@@ -55,7 +55,16 @@ const (
 	x32Flag      = 0x40000000
 )
 
-func seccompFilter(unixOnly, noUnix bool) []unix.SockFilter {
+// filterRules are the plan's additions to the deny-list.
+type filterRules struct {
+	unixOnly   bool   // socket() for AF_UNIX only
+	noUnix     bool   // no socket(AF_UNIX), no datagram socketpair()
+	noTruncate bool   // no truncate(2)
+	signalPid  uint32 // when not 0: signals only to this pid
+}
+
+func seccompFilter(r filterRules) []unix.SockFilter {
+	unixOnly, noUnix := r.unixOnly, r.noUnix
 	var f []unix.SockFilter
 	stmt := func(code uint16, k uint32) { f = append(f, unix.SockFilter{Code: code, K: k}) }
 	jeq := func(k uint32, jt, jf uint8) {
@@ -93,6 +102,30 @@ func seccompFilter(unixOnly, noUnix bool) []unix.SockFilter {
 		ret(retAllow)
 		ret(retEPERM)
 	}
+	if r.noTruncate {
+		// Landlock before ABI 3 does not check truncate(2), which names a
+		// path. ftruncate(2) and an open with O_TRUNC need a descriptor
+		// open for writing, which Landlock's write right already confines
+		// to the private directory.
+		jeq(sysTruncate, 0, 1)
+		ret(retEPERM)
+	}
+	if r.signalPid != 0 {
+		// Without Landlock's signal scope: a signal only to its own pid (the
+		// launcher's, which the connector keeps across exec). Not its
+		// children, nor a process group (pid 0 is the platform's group).
+		jeq(sysTkill, 0, 1)
+		ret(retEPERM)
+		jeq(sysPidfdSendSignal, 0, 1)
+		ret(retEPERM)
+		for _, nr := range []uint32{sysKill, sysTgkill, sysRtSigqueueinfo, sysRtTgsigqueueinfo} {
+			jeq(nr, 0, 4) // not this call: past the four below
+			load(offArg0) // the pid, or the thread group
+			jeq(r.signalPid, 0, 1)
+			ret(retAllow)
+			ret(retEPERM)
+		}
+	}
 	if noUnix {
 		// socketpair makes Unix sockets only; a connected stream pair reaches
 		// nothing else, but a datagram socket can be sent to a named one.
@@ -116,8 +149,8 @@ func seccompFilter(unixOnly, noUnix bool) []unix.SockFilter {
 
 // applySeccomp installs the filter on the calling thread. no_new_privs must
 // already be set.
-func applySeccomp(unixOnly, noUnix bool) error {
-	f := seccompFilter(unixOnly, noUnix)
+func applySeccomp(r filterRules) error {
+	f := seccompFilter(r)
 	n := len(f)
 	if n == 0 || n > unix.BPF_MAXINSNS { // the kernel's limit, and what keeps Len in a uint16
 		return fmt.Errorf("seccomp filter of %d instructions", n)

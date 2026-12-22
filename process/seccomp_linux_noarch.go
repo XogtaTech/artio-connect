@@ -14,6 +14,10 @@ const (
 	sysSocket = 0
 
 	sysSocketpair = 0
+
+	sysTruncate                                     = 0
+	sysKill, sysTkill, sysTgkill, sysRtSigqueueinfo = 0, 0, 0, 0
+	sysRtTgsigqueueinfo, sysPidfdSendSignal         = 0, 0
 )
 
 func deniedSyscalls() []uint32 { return nil }

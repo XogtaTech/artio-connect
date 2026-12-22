@@ -252,8 +252,18 @@ func TestStrictRefusesWhereThereIsNoSandbox(t *testing.T) {
 		t.Skip("Linux has a sandbox; sandbox_linux_test.go covers strict there")
 	}
 	dir, _ := installed(t)
-	if _, err := LoadWith(dir, Options{Sandbox: SandboxStrict}); err == nil ||
-		!strings.Contains(err.Error(), "no connector sandbox on "+runtime.GOOS) {
-		t.Fatalf("got %v, want strict refused", err)
+	for _, mode := range []SandboxMode{SandboxStrict, SandboxStrictDegraded} {
+		if _, err := LoadWith(dir, Options{Sandbox: mode}); err == nil ||
+			!strings.Contains(err.Error(), "no connector sandbox on "+runtime.GOOS) {
+			t.Fatalf("%s: got %v, want it refused", mode, err)
+		}
+	}
+	// The default records that there is no sandbox.
+	found, err := LoadWith(dir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := found[0].Sandbox; r.Mode != "on" || r.OS != runtime.GOOS || len(r.NotEnforced) == 0 {
+		t.Errorf("Connector.Sandbox %+v", r)
 	}
 }
