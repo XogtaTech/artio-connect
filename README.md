@@ -25,7 +25,7 @@ small surface to be suspicious of. Go 1.25 or newer. The contract (`connect`,
 `connectv2`) depends on the standard library only; the `process` package also
 uses `golang.org/x/sys` for its Linux sandbox.
 
-**Status:** v1.5.0; the v1 contract is stable under semantic versioning — see
+**Status:** v1.5.1; the v1 contract is stable under semantic versioning — see
 [Versioning and stability](#versioning-and-stability). The contract has been
 implemented by two connectors so far, both written by XogtaTech:
 [artio-hana](https://github.com/xogtatech/artio-hana) (compiled in) and
