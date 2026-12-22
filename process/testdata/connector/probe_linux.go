@@ -4,8 +4,20 @@ package main
 
 import (
 	"os/exec"
+	"strconv"
 	"syscall"
 )
+
+// signalZero sends signal 0, which delivers nothing but is checked as a
+// signal would be.
+func signalZero(pid string) error {
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		return err
+	}
+
+	return syscall.Kill(n, 0)
+}
 
 // ptraceChild starts a child and attaches to it: allowed by the kernel (a
 // process may trace its own descendant, whatever Yama says), so a failure

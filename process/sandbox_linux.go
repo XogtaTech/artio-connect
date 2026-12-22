@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -67,6 +67,12 @@ type sandboxPlan struct {
 	// AF_UNIX fails, so no TCP, UDP, raw, packet or netlink socket can be
 	// made. A signed manifest's network "none".
 	UnixOnly bool `json:"unix_only,omitempty"`
+	// NoUnix adds to the seccomp filter: socket() for AF_UNIX fails too, and
+	// socketpair() for datagrams (which can be sent to a named socket).
+	// Strict mode's stand-in for Landlock's RESOLVE_UNIX on kernels before
+	// ABI 9: without it a connector could connect to any Unix socket the
+	// account can reach by path.
+	NoUnix bool `json:"no_unix,omitempty"`
 
 	Exe   string   `json:"exe"`
 	Argv  []string `json:"argv"`
@@ -84,19 +90,71 @@ const execByDescriptor = true
 const descriptorPath = "/proc/self/fd/3"
 
 // command is the launcher command for one run: it executes exe with argv,
-// or, given the verified file, that file.
-func (p *sandboxPlan) command(exe string, argv []string, dir string, env []string, verified *os.File) *exec.Cmd {
+// or, with exeFD, the file passed as fd (fd 3 in the new process). A file
+// passed without exeFD (a verified script) stays open across the exec.
+func (p *sandboxPlan) command(exe string, argv []string, dir string, env []string, fd *os.File, exeFD bool) *exec.Cmd {
 	run := *p
-	run.Exe, run.Argv, run.Dir, run.ExeFD = exe, argv, dir, verified != nil
+	run.Exe, run.Argv, run.Dir, run.ExeFD = exe, argv, dir, exeFD && fd != nil
 	plan, _ := json.Marshal(run) // nothing in it can fail to encode
 	cmd := exec.Command("/proc/self/exe")
 	cmd.Args = []string{sandboxArg0}
 	cmd.Env = append(sandboxEnv(env, dir), sandboxPlanEnv+"="+string(plan))
-	if verified != nil {
-		cmd.ExtraFiles = []*os.File{verified}
+	if fd != nil {
+		cmd.ExtraFiles = []*os.File{fd}
 	}
 
 	return cmd
+}
+
+// scriptByDescriptor says a verified "#!" script is handed to its
+// interpreter as a sealed in-memory copy, at descriptorPath: nothing, not
+// even a process of the platform's own account, can change it between the
+// check and the run. Outside Linux a verified copy on disk is used.
+const scriptByDescriptor = true
+
+// sealedCopy copies the file at path into a memfd, seals it against every
+// change, hashes the sealed bytes and returns it when that is want.
+func sealedCopy(path, want string) (*os.File, error) {
+	const name = "artio-connector-script"
+	flags := unix.MFD_CLOEXEC | unix.MFD_ALLOW_SEALING
+	fd, err := unix.MemfdCreate(name, flags|unix.MFD_NOEXEC_SEAL) // never executed: the interpreter reads it
+	if errors.Is(err, unix.EINVAL) {
+		fd, err = unix.MemfdCreate(name, flags) // a kernel before 6.3, without MFD_NOEXEC_SEAL
+	}
+	if err != nil {
+		return nil, fmt.Errorf("memfd_create: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), "memfd:"+name) // #nosec G115 -- a descriptor memfd_create just returned
+	src, err := os.Open(path)                   // #nosec G304 -- a verified connector in the platform's own connectors directory
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	defer src.Close()
+	if _, err := io.Copy(f, src); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	seals := unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE
+	if _, err := unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, seals); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("sealing the copy: %w", err)
+	}
+	// The sealed bytes are what runs, so they are what is checked.
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	sum, err := trust.ReaderSHA256(f)
+	if err == nil && sum != want {
+		err = changed(sum, want)
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+
+	return f, nil
 }
 
 // Landlock rights, from the kernel's uapi (the values are ABI and do not
@@ -210,40 +268,156 @@ func landlockAccepts(r ruleset) bool {
 	return true
 }
 
+// A Landlock right the sandbox uses that not every kernel has, and what a
+// connector can do on a kernel without it. Landlock leaves a right it does
+// not know unrestricted, so each of these is a hole on an older kernel, not
+// a denial.
+type landlockRight struct {
+	name   string // the kernel's name for it
+	set    int    // the kernelSupport mask it is in: rightFS, rightNet or rightScope
+	bits   uint64 // all needed
+	abi    int    // the Landlock ABI that added it
+	kernel string // the first Linux release with that ABI
+	leaves string // what is unrestricted without it
+}
+
+const (
+	rightFS = iota
+	rightNet
+	rightScope
+)
+
+// landlockRights are, in ABI order, the rights the sandbox relies on beyond
+// Landlock's first ABI. (ABI 2's REFER needs no entry: without it, moving a
+// file between directories is always denied.)
+var landlockRights = []landlockRight{
+	{"LANDLOCK_ACCESS_FS_TRUNCATE", rightFS, llTruncate, 3, "6.2",
+		"truncating files outside its private directory (truncate(2) on any file the platform's account can write)"},
+	{"LANDLOCK_ACCESS_NET_CONNECT_TCP and LANDLOCK_ACCESS_NET_BIND_TCP", rightNet, llNetConnectTCP | llNetBindTCP, 4, "6.7",
+		"TCP connect and bind (a tcp-ports manifest's ports cannot be enforced)"},
+	{"LANDLOCK_ACCESS_FS_IOCTL_DEV", rightFS, llIoctlDev, 5, "6.10",
+		"ioctl on the device files it may open"},
+	{"LANDLOCK_SCOPE_SIGNAL", rightScope, llScopeSignal, 6, "6.12",
+		"sending signals to any process of the platform's account, the platform included"},
+	{"LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET", rightScope, llScopeAbstractUnix, 6, "6.12",
+		"connecting to abstract Unix sockets outside the sandbox"},
+	{"LANDLOCK_ACCESS_FS_RESOLVE_UNIX", rightFS, llResolveUnix, 9, "7.1",
+		"connecting to any Unix socket by path the platform's account can reach (a Docker socket, say)"},
+}
+
+// strictABI is the Landlock ABI strict mode needs: the first that has every
+// right above but RESOLVE_UNIX. On a kernel with ABI 6 to 8, strict closes
+// Unix sockets with seccomp instead (sandboxPlan.NoUnix), so that strict
+// runs on the kernels enterprise distributions ship rather than only the
+// newest; from ABI 9 Landlock limits them by path.
+const (
+	strictABI    = 6
+	strictKernel = "6.12"
+)
+
+func (r landlockRight) String() string {
+	return fmt.Sprintf("%s (%s: Landlock ABI %d, Linux %s+)", r.leaves, r.name, r.abi, r.kernel)
+}
+
+func (k kernelSupport) has(r landlockRight) bool {
+	mask := k.fs
+	switch r.set {
+	case rightNet:
+		mask = k.net
+	case rightScope:
+		mask = k.scoped
+	}
+
+	return k.abi > 0 && mask&r.bits == r.bits
+}
+
+// lacking are the rights in landlockRights this kernel does not have: all
+// of them without Landlock.
+func (k kernelSupport) lacking() []landlockRight {
+	var out []landlockRight
+	for _, r := range landlockRights {
+		if !k.has(r) {
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+func describeRights(rs []landlockRight) string {
+	parts := make([]string, len(rs))
+	for i, r := range rs {
+		parts[i] = r.String()
+	}
+
+	return strings.Join(parts, "; ")
+}
+
+// kernelProbe is what planSandbox asks; tests replace it to plan for a
+// kernel they do not run on.
+var kernelProbe = probeKernel
+
 // planSandbox decides the sandbox for the executable at path: everything the
-// kernel offers, or, in strict mode, an error when Landlock, seccomp, or
-// network rules a manifest needs are missing. The note is the log line's
-// description of it.
-func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPlan, string, error) {
+// kernel offers, or, in strict mode, an error unless every restriction the
+// sandbox makes can be applied. signed says a trusted signature vouched for
+// caps. The note is the log line's description of it.
+func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options) (*sandboxPlan, string, error) {
 	if opts.Sandbox == SandboxOff {
 		return nil, "sandbox off (" + SandboxEnv + "=off)", nil
 	}
-	k := probeKernel()
+	k := kernelProbe()
 	strict := opts.Sandbox == SandboxStrict
+	lack := k.lacking()
+	// In strict mode, seccomp stands in for RESOLVE_UNIX: no Unix socket at
+	// all rather than none by path.
+	noUnix := false
+	if strict && k.seccomp && k.abi > 0 {
+		kept := lack[:0:0]
+		for _, r := range lack {
+			if r.bits == llResolveUnix && r.set == rightFS {
+				noUnix = true
+				continue
+			}
+			kept = append(kept, r)
+		}
+		lack = kept
+	}
+	if strict && (k.abi == 0 || !k.seccomp || len(lack) > 0) {
+		have := fmt.Sprintf("Landlock ABI %d", k.abi)
+		if k.abi == 0 {
+			have = "no Landlock (not in this kernel, or disabled)"
+		}
+		if !k.seccomp {
+			have += " and no seccomp (not in this kernel, or no filter for " + runtime.GOARCH + ")"
+		}
+		msg := fmt.Sprintf("%s=strict needs Landlock ABI %d or later (Linux %s+) and seccomp; this kernel has %s",
+			SandboxEnv, strictABI, strictKernel, have)
+		if len(lack) > 0 {
+			msg += ", so these would not be restricted: " + describeRights(lack)
+		}
+		msg += fmt.Sprintf(". Run the platform on Linux %s or later, or set %s=on to run connectors with what this kernel has (the log line names what is missing)",
+			strictKernel, SandboxEnv)
+
+		return nil, "", errors.New(msg)
+	}
+
 	var missing []string
 	if k.abi == 0 {
-		missing = append(missing, "Landlock (not in this kernel, or disabled)")
+		missing = append(missing, "Landlock (not in this kernel, or disabled): nothing on the filesystem is restricted")
 	}
 	if !k.seccomp {
 		missing = append(missing, "seccomp (not in this kernel, or no filter for "+runtime.GOARCH+")")
 	}
-	switch {
-	case caps.Network == trust.NetworkTCPPorts && k.net&llNetConnectTCP == 0:
-		missing = append(missing, "the manifest's TCP port rules (needs Landlock ABI 4, kernel 6.7+)")
-	case caps.Network == trust.NetworkNone && !k.seccomp:
-		missing = append(missing, "the manifest's network none (needs seccomp: without it UDP is not restricted)")
-	}
-	if strict && len(missing) > 0 {
-		return nil, "", fmt.Errorf("%s=strict, and this kernel cannot apply: %s", SandboxEnv, strings.Join(missing, "; "))
-	}
 
-	p := &sandboxPlan{Seccomp: k.seccomp, UnixOnly: k.seccomp && caps.Network == trust.NetworkNone}
+	p := &sandboxPlan{Seccomp: k.seccomp, UnixOnly: k.seccomp && caps.Network == trust.NetworkNone, NoUnix: noUnix}
 	var applied []string
 	if k.abi > 0 {
 		p.FSHandled, p.Scoped = k.fs, k.scoped
-		p.ReadExec = append([]string{filepath.Dir(path)}, systemReadExec...)
+		// Its own executable, not the connectors directory: other
+		// connectors and their signatures are none of its business.
+		p.ReadExec = systemReadExec
 		p.Read = append(append([]string{}, systemRead...), opts.SandboxRead...)
-		fs := "filesystem read-only to its own directory and system paths, writable only in a private temporary directory"
+		fs := "filesystem read-only to its own executable and system paths, writable only in a private temporary directory"
 		if len(opts.SandboxRead) > 0 {
 			fs += ", plus " + SandboxReadEnv
 		}
@@ -253,35 +427,52 @@ func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPl
 			// Belt and braces: seccomp's UnixOnly already refuses the socket.
 			p.NetHandled = k.net
 			parts = append(parts, "no TCP")
-		case caps.Network == trust.NetworkNone:
-			parts = append(parts, "no TCP rules in this kernel")
 		case caps.Network == trust.NetworkTCPPorts && k.net&llNetConnectTCP != 0:
 			p.NetHandled, p.TCPPorts = k.net, caps.TCPPorts
 			parts = append(parts, fmt.Sprintf("TCP connect only to ports %v, UDP not restricted", caps.TCPPorts))
-		default:
-			parts = append(parts, "network not restricted")
 		}
-		if k.fs&llResolveUnix == 0 {
-			parts = append(parts, "Unix sockets by path not restricted")
+		if k.scoped&(llScopeSignal|llScopeAbstractUnix) == llScopeSignal|llScopeAbstractUnix {
+			parts = append(parts, "signals and abstract Unix sockets scoped to the connector")
 		}
-		if k.scoped&llScopeSignal != 0 {
-			parts = append(parts, "signals scoped")
+		if k.fs&llResolveUnix != 0 {
+			parts = append(parts, "Unix sockets by path limited")
 		}
 		applied = append(applied, fmt.Sprintf("Landlock ABI %d (%s)", k.abi, strings.Join(parts, "; ")))
 	}
 	if p.Seccomp {
 		applied = append(applied, fmt.Sprintf("seccomp deny-list (%d syscalls)", len(deniedSyscalls())+1))
 	}
+	if p.NoUnix {
+		applied = append(applied, fmt.Sprintf("no Unix sockets (seccomp: no AF_UNIX socket, as Landlock ABI %d cannot limit them by path)", k.abi))
+	}
 	switch {
+	case p.UnixOnly && p.NoUnix:
+		applied = append(applied, "network none (seccomp: no socket at all)")
 	case p.UnixOnly:
 		applied = append(applied, "network none (seccomp: no socket but AF_UNIX, so no TCP, UDP, raw, packet or netlink)")
 	case caps.Network == trust.NetworkNone:
 		applied = append(applied, "network none NOT fully applied (no seccomp: UDP not restricted)")
+	case caps.Network == trust.NetworkTCPPorts && p.TCPPorts == nil:
+		applied = append(applied, "the manifest's tcp-ports NOT applied (no Landlock network rules: TCP not restricted)")
+	case caps.Network == trust.NetworkTCPPorts:
+		// Its ports are in the Landlock part above.
+	case !signed:
+		applied = append(applied, "network NOT restricted (unsigned connector: no signed manifest limits it)")
+	default:
+		applied = append(applied, "network NOT restricted (its signed manifest says any)")
 	}
 	applied = append(applied, "no_new_privs", "no core dumps", "HOME and TMPDIR private")
 	note := "sandbox: " + strings.Join(applied, ", ")
+	if k.abi > 0 {
+		for _, r := range lack {
+			if r.set == rightNet && caps.Network != trust.NetworkTCPPorts {
+				continue // nothing to enforce: said above
+			}
+			missing = append(missing, r.String())
+		}
+	}
 	if len(missing) > 0 {
-		note += "; NOT applied: " + strings.Join(missing, "; ")
+		note += "; NOT restricted on this kernel: " + strings.Join(missing, "; ")
 	}
 
 	return p, note, nil
@@ -315,7 +506,7 @@ func launch() error {
 		}
 	}
 	if p.Seccomp {
-		if err := applySeccomp(p.UnixOnly); err != nil {
+		if err := applySeccomp(p.UnixOnly, p.NoUnix); err != nil {
 			return fmt.Errorf("seccomp: %w", err)
 		}
 	}
@@ -338,6 +529,21 @@ func applyLandlock(p *sandboxPlan) error {
 
 	readExec := uint64(llExecute | llReadFile | llReadDir)
 	read := uint64(llReadFile | llReadDir)
+	// The connector itself, and nothing else of the connectors directory: a
+	// verified program is the file open at fd 3, which is what is executed;
+	// otherwise the program at Exe, the connector or a verified script's
+	// interpreter. (A verified script at fd 3 is a sealed memfd, on no
+	// filesystem a rule could name and that Landlock does not restrict.)
+	if p.ExeFD {
+		if err := allowFD(fd, 3, "the verified connector", readExec&p.FSHandled); err != nil {
+			return err
+		}
+	}
+	if !p.ExeFD {
+		if err := allowPath(fd, p.Exe, readExec&p.FSHandled, true); err != nil {
+			return err
+		}
+	}
 	for _, path := range p.ReadExec {
 		if err := allowPath(fd, path, readExec&p.FSHandled, false); err != nil {
 			return err
@@ -385,9 +591,16 @@ func allowPath(rulesetFD int, path string, access uint64, required bool) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	defer unix.Close(fd)
+
+	return allowFD(rulesetFD, fd, path, access)
+}
+
+// allowFD adds a rule granting access beneath the file or directory open at
+// fd; on a file, only the rights a file can have.
+func allowFD(rulesetFD, fd int, name string, access uint64) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
 		access &= fileRights
@@ -398,12 +611,12 @@ func allowPath(rulesetFD int, path string, access uint64, required bool) error {
 	var attr [12]byte // struct landlock_path_beneath_attr, packed: u64 allowed_access, s32 parent_fd
 	binary.NativeEndian.PutUint64(attr[0:], access)
 	if fd < 0 || fd > math.MaxInt32 { // parent_fd is an s32; a descriptor from open(2) always fits
-		return fmt.Errorf("%s: descriptor %d out of range", path, fd)
+		return fmt.Errorf("%s: descriptor %d out of range", name, fd)
 	}
 	binary.NativeEndian.PutUint32(attr[8:], uint32(fd))
 	if _, _, errno := unix.Syscall6(unix.SYS_LANDLOCK_ADD_RULE, uintptr(rulesetFD), llRulePathBeneath,
 		uintptr(unsafe.Pointer(&attr[0])), 0, 0, 0); errno != 0 {
-		return fmt.Errorf("%s: %w", path, errno)
+		return fmt.Errorf("%s: %w", name, errno)
 	}
 
 	return nil

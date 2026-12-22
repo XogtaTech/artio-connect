@@ -202,6 +202,11 @@ func ptr(s string) *string { return &s }
 // (probe, result), "ok" or the error. The sandbox tests read them.
 //
 //	read=PATH        read a file
+//	read_sibling=PATH  read another file (one beside the connector)
+//	truncate=PATH    truncate a file to nothing
+//	kill=PID         send signal 0 to a process
+//	unix_connect=P   connect to the Unix-domain socket at path P
+//	abstract=NAME    connect to the abstract Unix-domain socket NAME
 //	write=PATH       create a file
 //	write_tmp=1      create a file in its own TMPDIR
 //	connect=A,B      TCP connect to each host:port
@@ -223,6 +228,30 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 	if p := o["read"]; p != "" {
 		_, err := os.ReadFile(p) // #nosec G304 -- test fixture: the sandbox denial probe reads the path the test gives it
 		add("read", err)
+	}
+	if p := o["read_sibling"]; p != "" {
+		_, err := os.ReadFile(p) // #nosec G304 -- test fixture: the sandbox denial probe reads the path the test gives it
+		add("read_sibling", err)
+	}
+	if p := o["truncate"]; p != "" {
+		add("truncate", os.Truncate(p, 0))
+	}
+	if pid := o["kill"]; pid != "" {
+		add("kill", signalZero(pid))
+	}
+	if p := o["unix_connect"]; p != "" {
+		c, err := net.DialTimeout("unix", p, 5*time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		add("unix_connect", err)
+	}
+	if name := o["abstract"]; name != "" {
+		c, err := net.DialTimeout("unix", "@"+name, 5*time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		add("abstract", err)
 	}
 	if p := o["write"]; p != "" {
 		add("write", os.WriteFile(p, []byte("x"), 0o600))

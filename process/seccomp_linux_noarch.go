@@ -12,6 +12,8 @@ const (
 	sysClone  = 0
 	sysClone3 = 0
 	sysSocket = 0
+
+	sysSocketpair = 0
 )
 
 func deniedSyscalls() []uint32 { return nil }

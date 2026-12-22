@@ -18,6 +18,15 @@ import (
 // ARTIO_REQUIRE_SANDBOX is set (as CI sets it), when it fails instead: a
 // denial test that quietly skipped would prove nothing.
 func requireSandbox(t *testing.T, network bool) kernelSupport {
+	k, _ := sandboxFor(t, network)
+
+	return k
+}
+
+// sandboxFor is requireSandbox, and the strongest mode this kernel runs: strict
+// where it can, else on. With ARTIO_REQUIRE_SANDBOX set, a kernel that
+// cannot run strict fails the test instead.
+func sandboxFor(t *testing.T, network bool) (kernelSupport, SandboxMode) {
 	t.Helper()
 	k := probeKernel()
 	var missing []string
@@ -39,8 +48,16 @@ func requireSandbox(t *testing.T, network bool) kernelSupport {
 	}
 	t.Logf("Landlock ABI %d, fs rights %#x, net rights %#x, scopes %#x, seccomp %v",
 		k.abi, k.fs, k.net, k.scoped, k.seccomp)
+	if _, _, err := planSandbox("/bin/true", trust.Capabilities{}, false, Options{Sandbox: SandboxStrict}); err != nil {
+		if os.Getenv("ARTIO_REQUIRE_SANDBOX") != "" {
+			t.Fatalf("this kernel cannot run strict: %v", err)
+		}
+		t.Logf("strict is refused on this kernel, so this runs with the sandbox on: %v", err)
 
-	return k
+		return k, SandboxOn
+	}
+
+	return k, SandboxStrict
 }
 
 func listen(t *testing.T) (net.Listener, string) {
@@ -66,7 +83,7 @@ func listen(t *testing.T) (net.Listener, string) {
 // The sandbox proves itself by denial: the same probes, run by the same
 // signed connector, succeed with the sandbox off and fail with it on.
 func TestTheSandboxDeniesWhatItShould(t *testing.T) {
-	requireSandbox(t, true)
+	_, mode := sandboxFor(t, true)
 	dir, exe := installed(t)
 	key, ring := throwawayKey(t)
 
@@ -76,6 +93,12 @@ func TestTheSandboxDeniesWhatItShould(t *testing.T) {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "written-by-connector")
+	// Another file in the connectors directory: the connector may read and
+	// run its own file, not the directory.
+	sibling := filepath.Join(dir, "README.txt")
+	if err := os.WriteFile(sibling, []byte("beside the connector"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	_, allowed := listen(t)
 	_, denied := listen(t)
 	allowedPort, _ := strconv.Atoi(allowed[strings.LastIndex(allowed, ":")+1:])
@@ -83,6 +106,7 @@ func TestTheSandboxDeniesWhatItShould(t *testing.T) {
 
 	options := map[string]string{
 		"read":         secret,
+		"read_sibling": sibling,
 		"write":        outside,
 		"write_tmp":    "1",
 		"connect":      allowed + "," + denied,
@@ -102,7 +126,7 @@ func TestTheSandboxDeniesWhatItShould(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("sandbox %s:", mode)
-		for _, k := range []string{"read", "write", "write_tmp", "connect " + allowed, "connect " + denied, "environ", "exec", "ptrace"} {
+		for _, k := range []string{"read", "read_sibling", "write", "write_tmp", "connect " + allowed, "connect " + denied, "environ", "exec", "ptrace"} {
 			t.Logf("  %-26s %s", k, got[k])
 		}
 
@@ -118,9 +142,10 @@ func TestTheSandboxDeniesWhatItShould(t *testing.T) {
 		}
 	}
 
-	on := run(SandboxStrict)
+	on := run(mode)
 	mustFail := map[string]string{
-		"read":              "permission denied",       // Landlock: outside its directory
+		"read":              "permission denied",       // Landlock: outside its grants
+		"read_sibling":      "permission denied",       // Landlock: its own file, not the connectors directory
 		"write":             "permission denied",       // Landlock: outside its temporary directory
 		"connect " + denied: "permission denied",       // Landlock: port not in the manifest
 		"environ":           "permission denied",       // Landlock: the platform's /proc/<pid>/environ
@@ -200,7 +225,7 @@ func received(ch <-chan struct{}) bool {
 // socket in its own directory still works. The control run, with the
 // sandbox off, shows the same probes succeeding.
 func TestNetworkNoneDeniesTCPAndUDP(t *testing.T) {
-	requireSandbox(t, false)
+	k, mode := sandboxFor(t, false)
 	dir, exe := installed(t)
 	key, ring := throwawayKey(t)
 	sign(t, exe, key, trust.Capabilities{Network: trust.NetworkNone})
@@ -232,7 +257,7 @@ func TestNetworkNoneDeniesTCPAndUDP(t *testing.T) {
 		t.Fatal("sandbox off: the UDP datagram never arrived; the probe proves nothing")
 	}
 
-	on := run(SandboxStrict)
+	on := run(mode)
 	for _, k := range []string{"connect " + tcp, "udp"} {
 		if !strings.Contains(on[k], "operation not permitted") {
 			t.Errorf("network none: %s gave %q, want operation not permitted", k, on[k])
@@ -241,7 +266,13 @@ func TestNetworkNoneDeniesTCPAndUDP(t *testing.T) {
 	if received(datagrams) {
 		t.Error("network none: a UDP datagram reached the listener")
 	}
-	if on["unix"] != "ok" {
+	// Strict on a kernel whose Landlock cannot limit Unix sockets by path
+	// allows none (seccomp); otherwise one in its own directory works.
+	if mode == SandboxStrict && k.fs&llResolveUnix == 0 {
+		if !strings.Contains(on["unix"], "operation not permitted") {
+			t.Errorf("network none, strict, no RESOLVE_UNIX: a Unix socket gave %q, want operation not permitted", on["unix"])
+		}
+	} else if on["unix"] != "ok" {
 		t.Errorf("network none: a Unix socket in its own directory gave %q; it should be allowed", on["unix"])
 	}
 	if !strings.Contains(forwarded.String(), "network none (seccomp: no socket but AF_UNIX") {
@@ -252,12 +283,12 @@ func TestNetworkNoneDeniesTCPAndUDP(t *testing.T) {
 // tcp-ports leaves UDP open, so that DNS keeps working; the log line says
 // so. This pins the documented behaviour.
 func TestTCPPortsLeavesUDPAndSaysSo(t *testing.T) {
-	requireSandbox(t, true)
+	_, mode := sandboxFor(t, true)
 	dir, exe := installed(t)
 	key, ring := throwawayKey(t)
 	sign(t, exe, key, trust.Capabilities{Network: trust.NetworkTCPPorts, TCPPorts: []uint16{443}})
 	udp, datagrams := udpListen(t)
-	found, err := LoadWith(dir, Options{TrustedKeys: ring, Sandbox: SandboxStrict})
+	found, err := LoadWith(dir, Options{TrustedKeys: ring, Sandbox: mode})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +328,7 @@ func TestSandboxReadGrantsAPath(t *testing.T) {
 }
 
 func TestSeccompFilterShape(t *testing.T) {
-	f := seccompFilter(true)
+	f := seccompFilter(true, true)
 	if len(f) > 4096 {
 		t.Fatalf("filter has %d instructions; the kernel allows 4096", len(f))
 	}

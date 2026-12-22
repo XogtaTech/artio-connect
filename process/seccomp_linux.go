@@ -28,6 +28,12 @@ import (
 // UDP, so this is what makes "none" mean no network. A socket inherited from
 // the platform would escape it; the platform passes the connector none (its
 // stdin, stdout and stderr are pipes).
+//
+// With noUnix (strict mode on a kernel whose Landlock cannot limit Unix
+// sockets by path), socket() for AF_UNIX fails with EPERM as well, and so
+// does socketpair() for datagram sockets: a connector can reach no Unix
+// socket outside itself, by path or abstract name. A stream socketpair is
+// allowed; it is connected to its own other end and nothing else.
 
 const (
 	retAllow = unix.SECCOMP_RET_ALLOW
@@ -43,10 +49,13 @@ const (
 	offNR   = 0
 	offArch = 4
 	offArg0 = 16 // the low 32 bits of args[0] on a little-endian machine
-	x32Flag = 0x40000000
+	offArg1 = 24 // and of args[1]
+	// sockTypeMask is the socket type without its flags (SOCK_TYPE_MASK).
+	sockTypeMask = 0xf
+	x32Flag      = 0x40000000
 )
 
-func seccompFilter(unixOnly bool) []unix.SockFilter {
+func seccompFilter(unixOnly, noUnix bool) []unix.SockFilter {
 	var f []unix.SockFilter
 	stmt := func(code uint16, k uint32) { f = append(f, unix.SockFilter{Code: code, K: k}) }
 	jeq := func(k uint32, jt, jf uint8) {
@@ -67,12 +76,32 @@ func seccompFilter(unixOnly bool) []unix.SockFilter {
 		jeq(nr, 0, 1)
 		ret(retEPERM)
 	}
-	if unixOnly {
+	switch {
+	case noUnix && unixOnly:
+		jeq(sysSocket, 0, 1)
+		ret(retEPERM)
+	case noUnix:
+		jeq(sysSocket, 0, 3) // not socket: past the three below
+		load(offArg0)        // the address family
+		jeq(unix.AF_UNIX, 0, 1)
+		ret(retEPERM)
+		load(offNR)
+	case unixOnly:
 		jeq(sysSocket, 0, 4) // not socket: past the four below
 		load(offArg0)        // the address family
 		jeq(unix.AF_UNIX, 0, 1)
 		ret(retAllow)
 		ret(retEPERM)
+	}
+	if noUnix {
+		// socketpair makes Unix sockets only; a connected stream pair reaches
+		// nothing else, but a datagram socket can be sent to a named one.
+		jeq(sysSocketpair, 0, 5) // not socketpair: past the five below
+		load(offArg1)            // the type, with SOCK_NONBLOCK and SOCK_CLOEXEC
+		stmt(unix.BPF_ALU|unix.BPF_AND|unix.BPF_K, sockTypeMask)
+		jeq(unix.SOCK_DGRAM, 0, 1)
+		ret(retEPERM)
+		ret(retAllow)
 	}
 	jeq(sysClone3, 0, 1)
 	ret(retNOSYS)
@@ -87,8 +116,8 @@ func seccompFilter(unixOnly bool) []unix.SockFilter {
 
 // applySeccomp installs the filter on the calling thread. no_new_privs must
 // already be set.
-func applySeccomp(unixOnly bool) error {
-	f := seccompFilter(unixOnly)
+func applySeccomp(unixOnly, noUnix bool) error {
+	f := seccompFilter(unixOnly, noUnix)
 	n := len(f)
 	if n == 0 || n > unix.BPF_MAXINSNS { // the kernel's limit, and what keeps Len in a uint16
 		return fmt.Errorf("seccomp filter of %d instructions", n)

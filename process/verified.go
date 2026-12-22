@@ -23,7 +23,8 @@ import (
 // the bytes that hash covered, not whatever the path names a moment later:
 // see executable.command. This file holds the pieces: the hash with the
 // file's first line, the verified descriptor, the verified copy, and the
-// interpreter of a "#!" script.
+// interpreter of a "#!" script. The sealed in-memory copy of a script on
+// Linux is sealedCopy, in sandbox_linux.go.
 
 // maxShebang is the longest "#!" line read, newline included. Linux reads
 // at most 256 bytes of it.

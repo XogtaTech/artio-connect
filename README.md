@@ -372,32 +372,58 @@ whatever of the following the kernel offers, and the platform logs one line
 per connector saying exactly what was applied:
 
 - **Landlock** (kernel 5.13+): the connector reads and executes only its own
-  directory and the system's program and library directories; reads only
-  the name-resolution, certificate and time-zone files under `/etc`, its own
-  `/proc/self`, and paths listed in `ARTIO_CONNECTORS_SANDBOX_READ`; and
-  writes only to a private temporary directory, which is also its `HOME`,
-  `TMPDIR` and working directory. Not another process's `/proc` entry.
+  executable (not the rest of the connectors directory) and the system's
+  program and library directories; reads only the name-resolution,
+  certificate and time-zone files under `/etc`, its own `/proc/self`, and
+  paths listed in `ARTIO_CONNECTORS_SANDBOX_READ`; and writes only to a
+  private temporary directory, which is also its `HOME`, `TMPDIR` and
+  working directory. Not another process's `/proc` entry. Newer kernels add
+  more (below).
 - **Network**, if a *signed* manifest restricts it:
   - `none` means no network: seccomp refuses `socket()` for every address
     family but `AF_UNIX`, so no TCP, UDP, raw, packet or netlink socket can
     be made (and Landlock ABI 4, kernel 6.7+, also denies TCP connect and
     bind). Unix-domain sockets still work, limited by path where Landlock
-    handles that.
+    handles that, and not at all in strict mode on kernels before 7.1.
   - `tcp-ports` limits TCP connections to the listed ports (Landlock ABI 4,
     kernel 6.7+). By port, not host; **UDP is not restricted**, so that DNS
     keeps working.
-  An unsigned connector's network is not restricted.
+
+  **An unsigned connector's network is not restricted at all** (there is no
+  signed manifest to say what it needs), nor is one whose signed manifest
+  says `any`; the log line says which. A platform that must limit the network
+  trusts keys and runs strict.
 - **seccomp, as a deny-list** (amd64, arm64): `ptrace`, `process_vm_*`,
   mounting, namespaces, `bpf`, kernel modules, keyrings, `io_uring` and other
   calls that reach into another process or the kernel fail. Everything else
   is allowed; this is not a full syscall sandbox.
 - **no_new_privs**, **no core dumps**.
 
-`ARTIO_CONNECTORS_SANDBOX=strict` refuses to run a connector unless Landlock
-and seccomp both apply (and Landlock's network rules, for a `tcp-ports`
-manifest); `=off` turns the sandbox off. Outside strict mode a `none`
-manifest on a kernel without seccomp gets Landlock's TCP denial only, and the
-log line says UDP was not restricted.
+**What each kernel gets.** Landlock's rights arrived over several kernel
+releases, and a right the kernel does not have is simply not restricted. The
+log line names each missing one and what it leaves open:
+
+| Landlock ABI (Linux) | adds | without it, a connector can |
+|---|---|---|
+| 1 (5.13) | filesystem read, write, execute | read, write and run anything the account can |
+| 3 (6.2) | truncation | truncate any file the account can write |
+| 4 (6.7) | TCP connect and bind by port | ignore a `tcp-ports` manifest |
+| 5 (6.10) | device `ioctl` | use any `ioctl` on the devices it may open |
+| 6 (6.12) | signal and abstract-socket scoping | signal any process of the account, the platform included; reach abstract Unix sockets outside the sandbox |
+| 9 (7.1) | Unix sockets by path | connect to any Unix socket the account can reach (a Docker socket, say) |
+
+**`ARTIO_CONNECTORS_SANDBOX=strict` needs Linux 6.12 or later (Landlock ABI
+6) with seccomp**, and refuses to run a connector otherwise, naming the
+kernel's Landlock ABI, the ABI it needs and each right that would be left
+unrestricted. On 6.12 up to 7.1, whose Landlock cannot limit Unix sockets by
+path, strict takes them away with seccomp instead: `socket(AF_UNIX)` and a
+datagram `socketpair()` fail with `EPERM` (a connected stream `socketpair`
+still works), and the log line says `no Unix sockets`. From 7.1 Landlock
+limits them by path. `on`, the default, applies what the kernel has and logs
+the rest: it is the logged way to run on an older kernel. `=off` turns the
+sandbox off. Outside strict mode a `none` manifest on a kernel without
+seccomp gets Landlock's TCP denial only, and the log line says UDP was not
+restricted.
 
 **On macOS, Windows and the BSDs there is no sandbox**: signatures are
 checked, the environment is minimal and the credential travels on stdin, and
@@ -408,15 +434,24 @@ with the sandbox on or off: on Linux the descriptor the file was hashed
 through is executed; elsewhere a copy in the run's private 0700 directory is
 hashed and executed. A signed `#!` script runs as a verified copy under the
 interpreter its signed first line names, resolved to an absolute path at
-load (`#!/usr/bin/env NAME` included); see
-[connector-trust.md](docs/design/connector-trust.md). Keep the connectors
-directory and its files writable only by the platform's account.
+load (`#!/usr/bin/env NAME` included); on Linux that copy is a sealed memfd
+nothing can change. Replacing or renaming the file after the check changes
+nothing. What remains is a process that can **write** the installed file:
+on Linux the executed descriptor is that file, so such a process could
+rewrite it in place between the check and the exec (and, elsewhere, could
+rewrite the private copy, which belongs to the same account). Install
+connectors so that the platform's account can read but not write them
+(owned by root, say); at the least, writable only by the platform's account.
+See [connector-trust.md](docs/design/connector-trust.md).
 
 **Writing a connector that runs sandboxed.** Read files only from paths the
 operator grants (`ARTIO_CONNECTORS_SANDBOX_READ`), write only under
 `TMPDIR`, and if you sign with `tcp-ports`, list every port you connect to
-(DNS over UDP keeps working). A Go, C or Python program that does this needs
-nothing else.
+(DNS over UDP keeps working). The connector may read its own executable but
+not the directory it is in: a file it ships beside itself (a shared library,
+a jar) is granted with `ARTIO_CONNECTORS_SANDBOX_READ`. Don't rely on Unix
+sockets, which strict mode may take away. A Go, C or Python program that
+does this needs nothing else.
 
 **Testing.** `Verify` and `VerifyRegistration` work unchanged on a kind
 `RegisterDir` registered. Build the program into a temporary directory in

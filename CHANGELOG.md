@@ -5,6 +5,69 @@ makes the conformance suite stricter names the rule it now enforces.
 
 ## Unreleased
 
+### Security — strict mode needs every right it promises (Linux 6.12+)
+
+`ARTIO_CONNECTORS_SANDBOX=strict` used to run wherever Landlock and seccomp
+existed at all, so on an older kernel a "strict" connector could still
+truncate files the platform's account can write (Landlock before ABI 3,
+Linux 6.2), signal the platform's processes and reach abstract Unix sockets
+(before ABI 6, Linux 6.12), use any `ioctl` on devices it opens (before
+ABI 5), and connect to any Unix socket by path (before ABI 9, Linux 7.1).
+Now strict needs **Landlock ABI 6 or later (Linux 6.12+) and seccomp**, and
+on anything less refuses the connector with an error naming the kernel's
+ABI, the ABI needed and each missing right with what it would leave open.
+On ABI 6 to 8 strict closes Unix sockets with seccomp instead of Landlock's
+`RESOLVE_UNIX`: `socket(AF_UNIX)` and datagram `socketpair()` fail with
+`EPERM` (a connected stream `socketpair` still works), and the log line says
+`no Unix sockets`; from ABI 9 Landlock limits them by path. `on`, the
+default, still runs on any kernel and is the logged way to do so: its log
+line now names every right the kernel lacks and what that leaves
+unrestricted (`NOT restricted on this kernel: ...`). A platform running
+strict on a kernel before 6.12 must move to 6.12 or later, or to `on`.
+Tests: `TestStrictNeedsEveryRightItPromises` (a fake kernel at each ABI 0 to
+10: strict refuses below 6 naming every missing right, runs from 6 with
+Unix sockets closed by seccomp until 9), `TestOnModeNamesWhatIsNotRestricted`,
+`TestStrictNeedsSeccomp`, `TestLandlockRightsAreTheKernels`,
+`TestSeccompFilterPerPlan` (the filter evaluated for each plan), and on the
+runner's real kernel `TestTheRightsTheLogLineClaimsHoldOnThisKernel`
+(truncate, signal, abstract and path Unix-socket probes: allowed with the
+sandbox off, denied where the log line says so, all denied in strict or
+strict refused naming each missing right).
+
+### Security — a sandboxed connector reads its own executable, not its directory
+
+Landlock granted read and execute on the whole connectors directory, so a
+connector could read every other connector and its signature. It now gets
+its own executable only: the verified descriptor, or the path when nothing
+is verified. A file a connector ships beside itself (a shared library, a
+jar) is granted with `ARTIO_CONNECTORS_SANDBOX_READ`. Test:
+`TestTheSandboxDeniesWhatItShould` reads a file beside the connector.
+
+### Security — verified scripts run from a sealed copy on Linux
+
+A verified `#!` script was copied into the run's private directory, which a
+process of the platform's own account could rewrite between the check and
+the run. On Linux it is now copied into a memfd sealed against every change,
+hashed there, and handed to its interpreter as `/proc/self/fd/3`. Programs
+on Linux were, and are, executed from the descriptor they were hashed
+through; the remaining residual — a process that can write the installed
+file rewriting it in place before the exec — is documented with its fix:
+install connectors read-only to the platform's account. Test:
+`TestAVerifiedScriptIsASealedCopy`.
+
+### Changed
+
+- The sandbox log line says plainly when the network is not restricted:
+  `network NOT restricted (unsigned connector: no signed manifest limits
+  it)` or `(its signed manifest says any)`. Unchanged by design: an unsigned
+  connector's network is not limited; production trusts keys and runs
+  strict.
+- README, SECURITY.md and `docs/design/connector-trust.md` give the Landlock
+  ABI and kernel for each right, what each leaves open without it, strict's
+  kernel requirement, and the verified-bytes residuals.
+- `ci.yml`'s comments say what branch protection requires: `ci-required` and
+  the six `security-scan` checks. The sandbox evidence step prints the
+  runner's kernel and runs the new real-kernel tests.
 - CONTRIBUTING.md says what `ci/check.sh` needs from the network, and how to run
   it air-gapped.
 
