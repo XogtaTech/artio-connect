@@ -121,7 +121,7 @@ jobs:
       - name: sandbox denial evidence
         run: |
           uname -r
-          go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCPAndUDP|TestTCPPortsLeavesUDPAndSaysSo|TestTheRightsTheLogLineClaimsHoldOnThisKernel|TestAVerifiedScriptIsASealedCopy' -count=1 -v
+          go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCPAndUDP|TestTCPPortsLeavesUDPAndSaysSo|TestTheRightsTheLogLineClaimsHoldOnThisKernel|TestAVerifiedScriptIsASealedCopy|TestStrictDegradedOnThisKernel' -count=1 -v
         env:
           GOTOOLCHAIN: local
           ARTIO_REQUIRE_SANDBOX: "1"

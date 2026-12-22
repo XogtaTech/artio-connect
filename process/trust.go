@@ -23,7 +23,8 @@ const (
 	// *.pub files. When it is set every connector must carry a valid
 	// signature by one of them.
 	TrustedKeysEnv = "ARTIO_CONNECTORS_TRUSTED_KEYS"
-	// SandboxEnv is "on" (the default), "strict" or "off".
+	// SandboxEnv is "on" (the default), "strict", "strict-degraded" or
+	// "off".
 	SandboxEnv = "ARTIO_CONNECTORS_SANDBOX"
 	// SandboxReadEnv lists further paths, separated as PATH is, that a
 	// sandboxed connector may read: a TLS CA file, say.
@@ -49,6 +50,17 @@ const (
 	// The refusal names the kernel's ABI, the ABI needed and each right
 	// missing. Outside Linux it refuses every connector.
 	SandboxStrict
+	// SandboxStrictDegraded is strict for a kernel below Landlock ABI 6,
+	// chosen by the operator and never automatically: it needs Landlock and
+	// seccomp (and Landlock's network rules for a tcp-ports manifest), applies
+	// every Landlock right the kernel has, and has seccomp stand in for what
+	// it can of the rest — truncate(2) and read-only O_TRUNC opens refused
+	// before ABI 3, signals only to the connector's own process before ABI 6,
+	// no Unix socket before ABI 9. Device ioctls before ABI 5 stay
+	// unrestricted. Every load logs a warning naming the kernel's ABI and
+	// each right not enforced, and Connector.Sandbox records them. On ABI 6
+	// or later it is strict. Outside Linux it refuses every connector.
+	SandboxStrictDegraded
 )
 
 func (m SandboxMode) String() string {
@@ -57,6 +69,8 @@ func (m SandboxMode) String() string {
 		return "off"
 	case SandboxStrict:
 		return "strict"
+	case SandboxStrictDegraded:
+		return "strict-degraded"
 	}
 
 	return "on"
@@ -71,9 +85,11 @@ func ParseSandboxMode(s string) (SandboxMode, error) {
 		return SandboxOff, nil
 	case "strict":
 		return SandboxStrict, nil
+	case "strict-degraded":
+		return SandboxStrictDegraded, nil
 	}
 
-	return SandboxOn, fmt.Errorf("%s=%q: want on, strict or off", SandboxEnv, s)
+	return SandboxOn, fmt.Errorf("%s=%q: want on, strict, strict-degraded or off", SandboxEnv, s)
 }
 
 // Options are how a platform runs the connectors it loads.
@@ -126,6 +142,30 @@ func OptionsFromEnv() (Options, error) {
 	return o, nil
 }
 
+// SandboxReport is what the sandbox applies to every run of a connector, as
+// decided when it was loaded: for a platform's evidence (Connector.Sandbox).
+type SandboxReport struct {
+	// Mode is the mode it was loaded in: "on", "strict", "strict-degraded"
+	// or "off".
+	Mode string `json:"mode"`
+	// OS is the operating system (runtime.GOOS); outside Linux there is no
+	// sandbox.
+	OS string `json:"os"`
+	// LandlockABI is the kernel's Landlock ABI version; 0 without Landlock.
+	LandlockABI int `json:"landlock_abi"`
+	// Seccomp says the seccomp filter is applied.
+	Seccomp bool `json:"seccomp"`
+	// NotEnforced names each restriction the sandbox makes on a capable
+	// kernel that is not enforced on this one, with what it leaves open.
+	// Empty in strict mode.
+	NotEnforced []string `json:"not_enforced,omitempty"`
+	// Substituted names each Landlock right this kernel lacks for which
+	// seccomp stands in (strict and strict-degraded), and how.
+	Substituted []string `json:"substituted,omitempty"`
+	// Note is the line the platform logged.
+	Note string `json:"note"`
+}
+
 // executable is a connector executable as the platform runs it: where it
 // is, what was verified about it, and the sandbox it runs in.
 type executable struct {
@@ -137,6 +177,9 @@ type executable struct {
 
 	// box is the sandbox each run gets; nil runs the executable directly.
 	box *sandboxPlan
+
+	// report says what box is.
+	report SandboxReport
 
 	// interp is, for a verified "#!" script, the interpreter and its
 	// optional argument, read from the signed first line and resolved once,
@@ -183,14 +226,28 @@ func prepare(path string, opts Options) (*executable, error) {
 				"any executable in the connectors directory is run", TrustedKeysEnv))
 		})
 	}
-	box, note, err := planSandbox(path, caps, x.sum != "", opts)
+	box, report, err := planSandbox(path, caps, x.sum != "", opts)
 	if err != nil {
 		return nil, fmt.Errorf("connector %s is refused, and was not run: %w", path, err)
 	}
-	x.box = box
-	logLine(fmt.Sprintf("connector %s: %s; %s", filepath.Base(path), sig, note))
+	x.box, x.report = box, report
+	logLine(fmt.Sprintf("connector %s: %s; %s", filepath.Base(path), sig, report.Note))
+	if opts.Sandbox == SandboxStrictDegraded && len(report.NotEnforced)+len(report.Substituted) > 0 {
+		logLine(fmt.Sprintf("WARNING: connector %s runs in %s=strict-degraded on Landlock ABI %d: "+
+			"NOT enforced: %s; enforced by seccomp instead of Landlock: %s",
+			filepath.Base(path), SandboxEnv, report.LandlockABI,
+			orNone(report.NotEnforced), orNone(report.Substituted)))
+	}
 
 	return x, nil
+}
+
+func orNone(items []string) string {
+	if len(items) == 0 {
+		return "none"
+	}
+
+	return strings.Join(items, "; ")
 }
 
 func logLine(s string) {

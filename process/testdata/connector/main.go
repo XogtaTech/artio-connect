@@ -204,6 +204,9 @@ func ptr(s string) *string { return &s }
 //	read=PATH        read a file
 //	read_sibling=PATH  read another file (one beside the connector)
 //	truncate=PATH    truncate a file to nothing
+//	trunc_open=PATH  open a file read-only with O_TRUNC
+//	create_tmp=1     os.Create (O_TRUNC) a file in its own TMPDIR
+//	signal_self=1    send signal 0 to itself
 //	kill=PID         send signal 0 to a process
 //	unix_connect=P   connect to the Unix-domain socket at path P
 //	abstract=NAME    connect to the abstract Unix-domain socket NAME
@@ -235,6 +238,30 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 	}
 	if p := o["truncate"]; p != "" {
 		add("truncate", os.Truncate(p, 0))
+	}
+	if p := o["trunc_open"]; p != "" {
+		f, err := os.OpenFile(p, os.O_RDONLY|os.O_TRUNC, 0) // #nosec G304 -- test fixture: the sandbox denial probe opens the path the test gives it
+		if err == nil {
+			_ = f.Close()
+		}
+		add("trunc_open", err)
+	}
+	if o["create_tmp"] != "" {
+		// A writable open with O_TRUNC, of a file in its own TMPDIR.
+		f, err := os.CreateTemp("", "probe-")
+		if err == nil {
+			_ = f.Close()
+			var g *os.File
+			g, err = os.OpenFile(f.Name(), os.O_WRONLY|os.O_TRUNC, 0) // #nosec G304 -- test fixture: the file it just created
+			if err == nil {
+				_ = g.Close()
+			}
+			_ = os.Remove(f.Name())
+		}
+		add("create_tmp", err)
+	}
+	if o["signal_self"] != "" {
+		add("signal_self", signalZero(strconv.Itoa(os.Getpid())))
 	}
 	if pid := o["kill"]; pid != "" {
 		add("kill", signalZero(pid))

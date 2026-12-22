@@ -3,6 +3,57 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## Unreleased
+
+### Added — `strict-degraded`, the operator's explicit choice for an older kernel
+
+`ARTIO_CONNECTORS_SANDBOX=strict-degraded` (`process.SandboxStrictDegraded`)
+runs connectors on a kernel below Landlock ABI 6 (Linux 6.12), where
+`strict` refuses, and does not hide what it gives up. It needs Landlock,
+seccomp and, for a `tcp-ports` manifest, Landlock's network rules (ABI 4),
+and refuses otherwise. It applies every Landlock right the kernel has. Where
+the kernel lacks one, seccomp stands in where it can:
+
+- before ABI 3, `truncate(2)` fails;
+- before ABI 6, signals reach only the connector's own process (`kill`,
+  `tgkill`, `rt_[tg]sigqueueinfo` to its own pid; `tkill` and
+  `pidfd_send_signal` refused). This is narrower than Landlock's scope:
+  seccomp cannot see the process tree, so a connector cannot signal its
+  own children;
+- before ABI 9, there are no Unix sockets, as in strict.
+
+Device `ioctl`s before ABI 5 are not enforced: seccomp has no rule for them.
+Every load logs a `WARNING:` line naming the kernel's ABI, each right not
+enforced and each one seccomp stands in for. On ABI 6 or later it is strict.
+It is never chosen automatically: the default stays `on`, and `strict` still
+refuses an older kernel, now naming `strict-degraded` as the explicit
+alternative. Outside Linux it refuses, as strict does.
+
+### Added — the sandbox in the platform's evidence
+
+`process.Connector.Sandbox` (`process.SandboxReport`, JSON-tagged) records
+what every run of the connector is confined by, as decided at load: the mode,
+the OS, the kernel's Landlock ABI, whether seccomp applies, each restriction
+not enforced (with what it leaves open), each Landlock right seccomp stands
+in for, and the logged line. `RegisterDir` and `LoadWith` return it, so a
+platform can write it into its run manifest. It is additive: a new field and
+type.
+
+The README and SECURITY.md list, per distribution (RHEL 8, 9, 10; Ubuntu
+22.04, 24.04; Debian 12, 13), the Landlock ABI of the stock kernel and which
+level it can run.
+
+Tests: `TestStrictDegradedPerABI` (a fake kernel at each ABI from 0 to 10,
+for each network mode: refusals, the stand-ins chosen, what is recorded),
+`TestStrictDegradedIsNeverChosenForYou`, `TestSeccompFilterDegradedRules`
+(the filter evaluated for truncate and each signal call), and
+`TestStrictDegradedOnThisKernel`. That last test plans for each lower ABI the
+runner's kernel can apply and runs the real sandbox: `truncate(2)`, a signal
+to the platform and Unix sockets are denied, while its own signals and
+writes in its own directory work. It checks the warning and
+`Connector.Sandbox`, and a control run with `on` shows the holes the
+stand-ins close.
+
 ## v1.5.1
 
 ### Security — strict mode needs every right it promises (Linux 6.12+)

@@ -37,14 +37,17 @@ func sealedCopy(path, want string) (*os.File, error) {
 }
 
 // planSandbox outside Linux: signatures, the minimal environment and the
-// credential on stdin are all there is. Strict mode refuses.
-func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options) (*sandboxPlan, string, error) {
+// credential on stdin are all there is. Strict modes refuse.
+func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options) (*sandboxPlan, SandboxReport, error) {
+	report := SandboxReport{Mode: opts.Sandbox.String(), OS: runtime.GOOS}
 	switch opts.Sandbox {
-	case SandboxStrict:
-		return nil, "", fmt.Errorf("%s=strict, and there is no connector sandbox on %s", SandboxEnv, runtime.GOOS)
+	case SandboxStrict, SandboxStrictDegraded:
+		return nil, report, fmt.Errorf("%s=%s, and there is no connector sandbox on %s", SandboxEnv, opts.Sandbox, runtime.GOOS)
 	case SandboxOff:
-		return nil, "sandbox off (" + SandboxEnv + "=off)", nil
+		report.Note = "sandbox off (" + SandboxEnv + "=off)"
+		return nil, report, nil
 	}
+	report.NotEnforced = []string{"no sandbox on " + runtime.GOOS}
 	note := "no sandbox on " + runtime.GOOS + " (signatures only)"
 	switch {
 	case caps.RestrictsNetwork():
@@ -52,6 +55,7 @@ func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options
 	case !signed:
 		note += "; network NOT restricted (unsigned connector)"
 	}
+	report.Note = note
 
-	return nil, note, nil
+	return nil, report, nil
 }

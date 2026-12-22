@@ -74,6 +74,36 @@ A connector run as its own program (`process`) can be held to more:
   that would be missing. Below Linux 7.1 (Landlock ABI 9), whose Landlock
   cannot limit Unix sockets by path, strict refuses every Unix socket with
   seccomp instead. Production runs strict with trusted keys.
+- **`strict-degraded`**, only when an operator chooses it, runs on an older
+  kernel with Landlock and seccomp: every Landlock right the kernel has,
+  with seccomp standing in for truncation (`truncate(2)` refused), signal
+  scoping (signals only to the connector's own process) and Unix sockets
+  (none at all). **Device `ioctl`s before Linux 6.10 are not enforced**,
+  because seccomp has no rule for them. Each load warns, naming the kernel's
+  ABI and each right not enforced, and `Connector.Sandbox` records it for
+  the platform's evidence.
+
+Which level each distribution can use (README has the details):
+
+| OS (stock kernel) | Landlock ABI | `strict` | `strict-degraded` | not enforced under `strict-degraded` |
+|---|---|---|---|---|
+| RHEL 8 (4.18) | none | refused | refused | use `on`: seccomp, `no_new_privs`, no filesystem limits |
+| RHEL 9.0 to 9.5 (5.14) | none | refused | refused | as RHEL 8 |
+| RHEL 9.6 and later (5.14, Landlock backported) | the backport's; the log line names it | if 6 or more | yes | per the ABI rows below |
+| RHEL 10 (6.12) | 6 | yes | same as `strict` | nothing |
+| Ubuntu 22.04 (5.15) | 1 | refused | yes; a `tcp-ports` manifest is refused | device `ioctl`s |
+| Ubuntu 22.04 HWE, 24.04 (6.8) | 4 | refused | yes | device `ioctl`s |
+| Ubuntu 24.04.2 HWE (6.11) | 5 | refused | yes | nothing (signals by seccomp) |
+| Ubuntu 24.04.3 HWE and later (6.14+) | 6 or more | yes | same as `strict` | nothing |
+| Debian 12 (6.1) | 2 | refused | yes; a `tcp-ports` manifest is refused | device `ioctl`s |
+| Debian 13 (6.12) | 6 | yes | same as `strict` | nothing |
+
+The ABI is that of the distribution's stock kernel with Landlock enabled
+(`landlock` in `/sys/kernel/security/lsm`); a different kernel, or Landlock
+left out of the boot's `lsm=` list, changes it. The load log line and
+`Connector.Sandbox` name the ABI the platform actually found, and are what
+to trust.
+
 
 What that still leaves, stated plainly so nobody relies on more:
 

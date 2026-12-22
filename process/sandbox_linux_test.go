@@ -332,7 +332,7 @@ func TestSandboxReadGrantsAPath(t *testing.T) {
 }
 
 func TestSeccompFilterShape(t *testing.T) {
-	f := seccompFilter(true, true)
+	f := seccompFilter(filterRules{unixOnly: true, noUnix: true, noTruncate: true, signalPid: 1})
 	if len(f) > 4096 {
 		t.Fatalf("filter has %d instructions; the kernel allows 4096", len(f))
 	}

@@ -419,11 +419,52 @@ unrestricted. On 6.12 up to 7.1, whose Landlock cannot limit Unix sockets by
 path, strict takes them away with seccomp instead: `socket(AF_UNIX)` and a
 datagram `socketpair()` fail with `EPERM` (a connected stream `socketpair`
 still works), and the log line says `no Unix sockets`. From 7.1 Landlock
-limits them by path. `on`, the default, applies what the kernel has and logs
-the rest: it is the logged way to run on an older kernel. `=off` turns the
-sandbox off. Outside strict mode a `none` manifest on a kernel without
-seccomp gets Landlock's TCP denial only, and the log line says UDP was not
-restricted.
+limits them by path.
+
+**`ARTIO_CONNECTORS_SANDBOX=strict-degraded`** is strict for an older kernel,
+and only ever chosen by the operator. It needs Landlock and seccomp (and
+Landlock's network rules, ABI 4, for a `tcp-ports` manifest), applies every
+Landlock right the kernel has, and has seccomp stand in for what it can of
+the rest:
+
+| kernel lacks | seccomp instead | covered? |
+|---|---|---|
+| truncation (ABI 3) | `truncate(2)` fails with `EPERM`; `ftruncate` and `O_TRUNC` need a descriptor open for writing, which Landlock already confines to the private directory | yes |
+| device `ioctl` (ABI 5) | nothing: seccomp cannot tell a device's descriptor from any other | **no** |
+| signal scoping (ABI 6) | `kill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo` only to the connector's own pid; `tkill`, `pidfd_send_signal` refused | yes, and narrower: a connector cannot signal its own child processes, nor a child itself (seccomp cannot see the process tree) |
+| abstract-socket scoping (ABI 6), Unix sockets by path (ABI 9) | no Unix socket at all, as in strict | yes, and narrower |
+
+Every load logs a `WARNING:` line naming the kernel's Landlock ABI, each right
+not enforced and each one seccomp stands in for, and `Connector.Sandbox`
+(`process.SandboxReport`) records the mode, the ABI and the same lists for a
+platform's run evidence. On Landlock ABI 6 or later it is the same as strict.
+
+`on`, the default, applies what the kernel has and logs the rest, without the
+stand-ins. `=off` turns the sandbox off. Outside the strict modes a `none`
+manifest on a kernel without seccomp gets Landlock's TCP denial only, and the
+log line says UDP was not restricted.
+
+**Which level each distribution can use:**
+
+| OS (stock kernel) | Landlock ABI | `strict` | `strict-degraded` | not enforced under `strict-degraded` |
+|---|---|---|---|---|
+| RHEL 8 (4.18) | none | refused | refused | use `on`: seccomp, `no_new_privs`, no filesystem limits |
+| RHEL 9.0 to 9.5 (5.14) | none | refused | refused | as RHEL 8 |
+| RHEL 9.6 and later (5.14, Landlock backported) | the backport's; the log line names it | if 6 or more | yes | per the ABI rows below |
+| RHEL 10 (6.12) | 6 | yes | same as `strict` | nothing |
+| Ubuntu 22.04 (5.15) | 1 | refused | yes; a `tcp-ports` manifest is refused | device `ioctl`s |
+| Ubuntu 22.04 HWE, 24.04 (6.8) | 4 | refused | yes | device `ioctl`s |
+| Ubuntu 24.04.2 HWE (6.11) | 5 | refused | yes | nothing (signals by seccomp) |
+| Ubuntu 24.04.3 HWE and later (6.14+) | 6 or more | yes | same as `strict` | nothing |
+| Debian 12 (6.1) | 2 | refused | yes; a `tcp-ports` manifest is refused | device `ioctl`s |
+| Debian 13 (6.12) | 6 | yes | same as `strict` | nothing |
+
+The ABI is that of the distribution's stock kernel with Landlock enabled
+(`landlock` in `/sys/kernel/security/lsm`); a different kernel, or Landlock
+left out of the boot's `lsm=` list, changes it. The load log line and
+`Connector.Sandbox` name the ABI the platform actually found, and are what
+to trust.
+
 
 **On macOS, Windows and the BSDs there is no sandbox**: signatures are
 checked, the environment is minimal and the credential travels on stdin, and

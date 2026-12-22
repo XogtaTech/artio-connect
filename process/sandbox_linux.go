@@ -73,6 +73,15 @@ type sandboxPlan struct {
 	// ABI 9: without it a connector could connect to any Unix socket the
 	// account can reach by path.
 	NoUnix bool `json:"no_unix,omitempty"`
+	// NoTruncate adds to the seccomp filter: truncate(2), which names a path
+	// Landlock before ABI 3 does not check, fails. strict-degraded's
+	// stand-in for Landlock's TRUNCATE.
+	NoTruncate bool `json:"no_truncate,omitempty"`
+	// OwnSignals adds to the seccomp filter: kill, tgkill, rt_sigqueueinfo
+	// and rt_tgsigqueueinfo only to the launcher's own pid, which the
+	// connector keeps across exec; tkill and pidfd_send_signal fail.
+	// strict-degraded's stand-in for Landlock's signal scope.
+	OwnSignals bool `json:"own_signals,omitempty"`
 
 	Exe   string   `json:"exe"`
 	Argv  []string `json:"argv"`
@@ -357,48 +366,92 @@ func describeRights(rs []landlockRight) string {
 // kernel they do not run on.
 var kernelProbe = probeKernel
 
+// substitute is what seccomp does in place of a Landlock right, in strict
+// and strict-degraded mode, on a kernel without it. A right with no entry
+// has no seccomp stand-in.
+var substitute = map[uint64]string{
+	llResolveUnix:       "no Unix socket at all (socket(AF_UNIX) and datagram socketpair() refused)",
+	llScopeAbstractUnix: "no Unix socket at all (socket(AF_UNIX) and datagram socketpair() refused)",
+	llTruncate:          "truncate(2) refused; ftruncate(2) and O_TRUNC need a descriptor open for writing, which Landlock confines to its private directory",
+	llScopeSignal:       "signals only to its own process (kill, tgkill and rt_[tg]sigqueueinfo to any other pid, tkill and pidfd_send_signal refused): not even to its own children",
+}
+
 // planSandbox decides the sandbox for the executable at path: everything the
 // kernel offers, or, in strict mode, an error unless every restriction the
-// sandbox makes can be applied. signed says a trusted signature vouched for
-// caps. The note is the log line's description of it.
-func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options) (*sandboxPlan, string, error) {
+// sandbox makes can be applied, or, in strict-degraded mode, what Landlock
+// has with seccomp standing in where it can. signed says a trusted signature
+// vouched for caps. The report's Note is the log line's description of it.
+func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options) (*sandboxPlan, SandboxReport, error) {
+	report := SandboxReport{Mode: opts.Sandbox.String(), OS: runtime.GOOS}
 	if opts.Sandbox == SandboxOff {
-		return nil, "sandbox off (" + SandboxEnv + "=off)", nil
+		report.Note = "sandbox off (" + SandboxEnv + "=off)"
+		return nil, report, nil
 	}
 	k := kernelProbe()
+	report.LandlockABI, report.Seccomp = k.abi, k.seccomp
 	strict := opts.Sandbox == SandboxStrict
+	degraded := opts.Sandbox == SandboxStrictDegraded
 	lack := k.lacking()
-	// In strict mode, seccomp stands in for RESOLVE_UNIX: no Unix socket at
-	// all rather than none by path.
-	noUnix := false
-	if strict && k.seccomp && k.abi > 0 {
-		kept := lack[:0:0]
-		for _, r := range lack {
-			if r.bits == llResolveUnix && r.set == rightFS {
-				noUnix = true
-				continue
+
+	// What seccomp stands in for: in strict, RESOLVE_UNIX only (below ABI
+	// 9); in strict-degraded, every right it has a rule for.
+	p := &sandboxPlan{Seccomp: k.seccomp, UnixOnly: k.seccomp && caps.Network == trust.NetworkNone}
+	var uncovered []landlockRight
+	for _, r := range lack {
+		sub, ok := substitute[r.bits]
+		switch {
+		case r.set == rightNet && caps.Network != trust.NetworkTCPPorts:
+			continue // no port rules to enforce
+		case ok && k.seccomp && k.abi > 0 && (degraded || (strict && r.bits == llResolveUnix)):
+			switch r.bits {
+			case llResolveUnix, llScopeAbstractUnix:
+				p.NoUnix = true
+			case llTruncate:
+				p.NoTruncate = true
+			case llScopeSignal:
+				p.OwnSignals = true
 			}
-			kept = append(kept, r)
+			report.Substituted = append(report.Substituted, r.name+": "+sub)
+			continue
 		}
-		lack = kept
+		uncovered = append(uncovered, r)
 	}
-	if strict && (k.abi == 0 || !k.seccomp || len(lack) > 0) {
-		have := fmt.Sprintf("Landlock ABI %d", k.abi)
-		if k.abi == 0 {
-			have = "no Landlock (not in this kernel, or disabled)"
-		}
-		if !k.seccomp {
-			have += " and no seccomp (not in this kernel, or no filter for " + runtime.GOARCH + ")"
-		}
+	have := fmt.Sprintf("Landlock ABI %d", k.abi)
+	if k.abi == 0 {
+		have = "no Landlock (not in this kernel, or disabled)"
+	}
+	if !k.seccomp {
+		have += " and no seccomp (not in this kernel, or no filter for " + runtime.GOARCH + ")"
+	}
+	if strict && (k.abi == 0 || !k.seccomp || len(uncovered) > 0) {
 		msg := fmt.Sprintf("%s=strict needs Landlock ABI %d or later (Linux %s+) and seccomp; this kernel has %s",
 			SandboxEnv, strictABI, strictKernel, have)
-		if len(lack) > 0 {
-			msg += ", so these would not be restricted: " + describeRights(lack)
+		if len(uncovered) > 0 {
+			msg += ", so these would not be restricted: " + describeRights(uncovered)
 		}
-		msg += fmt.Sprintf(". Run the platform on Linux %s or later, or set %s=on to run connectors with what this kernel has (the log line names what is missing)",
-			strictKernel, SandboxEnv)
+		msg += fmt.Sprintf(". Run the platform on Linux %s or later, or choose %s=strict-degraded (seccomp stands in "+
+			"for what it can; each right not enforced is logged and recorded) or =on", strictKernel, SandboxEnv)
 
-		return nil, "", errors.New(msg)
+		return nil, report, errors.New(msg)
+	}
+	if degraded {
+		var refuse []string
+		if k.abi == 0 {
+			refuse = append(refuse, "Landlock (without it nothing on the filesystem is restricted)")
+		}
+		if !k.seccomp {
+			refuse = append(refuse, "seccomp (not in this kernel, or no filter for "+runtime.GOARCH+")")
+		}
+		for _, r := range uncovered {
+			if r.set == rightNet {
+				refuse = append(refuse, r.String())
+			}
+		}
+		if len(refuse) > 0 {
+			return nil, report, fmt.Errorf("%s=strict-degraded needs Landlock, seccomp and, for a tcp-ports manifest, "+
+				"Landlock's network rules (ABI 4, Linux 6.7+); this kernel has %s, so it lacks: %s",
+				SandboxEnv, have, strings.Join(refuse, "; "))
+		}
 	}
 
 	var missing []string
@@ -408,13 +461,16 @@ func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options
 	if !k.seccomp {
 		missing = append(missing, "seccomp (not in this kernel, or no filter for "+runtime.GOARCH+")")
 	}
+	if k.abi > 0 {
+		for _, r := range uncovered {
+			missing = append(missing, r.String())
+		}
+	}
+	report.NotEnforced = missing
 
-	p := &sandboxPlan{Seccomp: k.seccomp, UnixOnly: k.seccomp && caps.Network == trust.NetworkNone, NoUnix: noUnix}
 	var applied []string
 	if k.abi > 0 {
 		p.FSHandled, p.Scoped = k.fs, k.scoped
-		// Its own executable, not the connectors directory: other
-		// connectors and their signatures are none of its business.
 		p.ReadExec = systemReadExec
 		p.Read = append(append([]string{}, systemRead...), opts.SandboxRead...)
 		fs := "filesystem read-only to its own executable and system paths, writable only in a private temporary directory"
@@ -445,6 +501,12 @@ func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options
 	if p.NoUnix {
 		applied = append(applied, fmt.Sprintf("no Unix sockets (seccomp: no AF_UNIX socket, as Landlock ABI %d cannot limit them by path)", k.abi))
 	}
+	if p.NoTruncate {
+		applied = append(applied, "no truncate(2) (seccomp, as Landlock has no truncate right before ABI 3)")
+	}
+	if p.OwnSignals {
+		applied = append(applied, "signals only to its own process (seccomp, as Landlock scopes no signals before ABI 6)")
+	}
 	switch {
 	case p.UnixOnly && p.NoUnix:
 		applied = append(applied, "network none (seccomp: no socket at all)")
@@ -463,19 +525,15 @@ func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options
 	}
 	applied = append(applied, "no_new_privs", "no core dumps", "HOME and TMPDIR private")
 	note := "sandbox: " + strings.Join(applied, ", ")
-	if k.abi > 0 {
-		for _, r := range lack {
-			if r.set == rightNet && caps.Network != trust.NetworkTCPPorts {
-				continue // nothing to enforce: said above
-			}
-			missing = append(missing, r.String())
-		}
+	if degraded {
+		note = "sandbox (strict-degraded): " + strings.Join(applied, ", ")
 	}
 	if len(missing) > 0 {
 		note += "; NOT restricted on this kernel: " + strings.Join(missing, "; ")
 	}
+	report.Note = note
 
-	return p, note, nil
+	return p, report, nil
 }
 
 // launch applies the plan in the environment and executes the connector. It
@@ -506,7 +564,11 @@ func launch() error {
 		}
 	}
 	if p.Seccomp {
-		if err := applySeccomp(p.UnixOnly, p.NoUnix); err != nil {
+		rules := filterRules{unixOnly: p.UnixOnly, noUnix: p.NoUnix, noTruncate: p.NoTruncate}
+		if p.OwnSignals {
+			rules.signalPid = uint32(os.Getpid()) // #nosec G115 -- a pid is a positive int32
+		}
+		if err := applySeccomp(rules); err != nil {
 			return fmt.Errorf("seccomp: %w", err)
 		}
 	}
