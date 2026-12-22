@@ -3,11 +3,14 @@
 package process
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -658,6 +661,7 @@ func TestStrictDegradedOnThisKernel(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("as ABI %d", abi), func(t *testing.T) {
 			fakeKernel(t, supportAt(abi))
+			resetDegradedWarnings(t)
 			// The control: the default mode, planned for the same ABI, leaves
 			// the holes the stand-ins close.
 			if abi < 3 {
@@ -713,10 +717,135 @@ func TestStrictDegradedOnThisKernel(t *testing.T) {
 				t.Errorf("Connector.Sandbox %+v", c.Sandbox)
 			}
 			log := forwarded.String()[before:]
-			warning := fmt.Sprintf("WARNING: connector %s runs in %s=strict-degraded on Landlock ABI %d", filepath.Base(connectorPath), SandboxEnv, abi)
+			warning := fmt.Sprintf("WARNING: %s=strict-degraded on Landlock ABI %d", SandboxEnv, abi)
 			if !strings.Contains(log, warning) {
 				t.Errorf("no warning %q in:\n%s", warning, log)
 			}
 		})
+	}
+}
+
+// resetDegradedWarnings forgets the strict-degraded warnings logged so far,
+// now and when the test ends, so that a test sees the warning its own loads
+// log.
+func resetDegradedWarnings(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		degradedMu.Lock()
+		defer degradedMu.Unlock()
+		degradedWarned = map[string]bool{}
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
+var landlockName = regexp.MustCompile(`LANDLOCK_[A-Z_]+`)
+
+// strict-degraded logs one WARNING per process, not one per connector, and
+// it names only the rights this ABI leaves to seccomp or unenforced: on ABI
+// 6 to 8 RESOLVE_UNIX alone (as strict does), from ABI 9 nothing and no
+// warning. Before iteration 17 every load logged it, and with "NOT
+// enforced: none" on ABI 5 to 8.
+func TestStrictDegradedWarnsOnceNamingOnlyItsRights(t *testing.T) {
+	for abi := 1; abi <= 10; abi++ {
+		t.Run(fmt.Sprintf("ABI %d", abi), func(t *testing.T) {
+			fakeKernel(t, supportAt(abi))
+			resetDegradedWarnings(t)
+			var out bytes.Buffer
+			old := logOutput
+			logOutput = &out
+			t.Cleanup(func() { logOutput = old })
+			for _, name := range []string{"artio-connector-a", "artio-connector-b", "artio-connector-c"} {
+				if _, err := prepare("/x/"+name, Options{Sandbox: SandboxStrictDegraded, DigestsPinned: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var warnings []string
+			for _, line := range strings.Split(out.String(), "\n") {
+				if strings.Contains(line, "WARNING") {
+					warnings = append(warnings, line)
+				}
+			}
+			want := map[string]bool{}
+			for name, lacking := range map[string]bool{
+				"LANDLOCK_ACCESS_FS_TRUNCATE":         abi < 3,
+				"LANDLOCK_ACCESS_FS_IOCTL_DEV":        abi < 5,
+				"LANDLOCK_SCOPE_SIGNAL":               abi < 6,
+				"LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET": abi < 6,
+				"LANDLOCK_ACCESS_FS_RESOLVE_UNIX":     abi < 9,
+			} {
+				if lacking {
+					want[name] = true
+				}
+			}
+			if len(want) == 0 {
+				if len(warnings) != 0 {
+					t.Fatalf("ABI %d has nothing to warn of, but logged %q", abi, warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("three connectors logged %d warnings, want one:\n%s", len(warnings), strings.Join(warnings, "\n"))
+			}
+			w := warnings[0]
+			t.Log(w)
+			if !strings.HasPrefix(w, fmt.Sprintf("WARNING: %s=strict-degraded on Landlock ABI %d", SandboxEnv, abi)) {
+				t.Errorf("the warning does not lead with the mode and ABI: %q", w)
+			}
+			got := map[string]bool{}
+			for _, name := range landlockName.FindAllString(w, -1) {
+				got[name] = true
+			}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("ABI %d: the warning names %v, want only %v", abi, got, want)
+			}
+			if strings.Contains(w, "none") || strings.Contains(w, "artio-connector-") {
+				t.Errorf("the warning carries noise: %q", w)
+			}
+			if same := strings.Contains(w, "the same as strict"); same != (abi >= 6) {
+				t.Errorf("ABI %d: says the same as strict: %v", abi, same)
+			}
+		})
+	}
+}
+
+// A verified script connector larger than Options.MaxScriptBytes is refused
+// with ErrScriptTooLarge: at load, and by the run's sealed copy when the
+// file has grown since (which never holds more than the limit in memory).
+// Before iteration 17 the copy read the whole file into the memfd.
+func TestAScriptOverTheLimitIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	kind := "big-script"
+	body := streamScript(kind, `printf '{"columns":["a"]}\n["1"]\n{"eof":true}\n'`)
+	exe := script(t, dir, "artio-connector-"+kind, body)
+	key, ring := throwawayKey(t)
+	sign(t, exe, key, trust.Capabilities{})
+	info, err := os.Stat(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = prepare(exe, Options{TrustedKeys: ring, Sandbox: SandboxOff, MaxScriptBytes: info.Size() - 1})
+	if !errors.Is(err, ErrScriptTooLarge) {
+		t.Fatalf("a script one byte over the limit: %v, want ErrScriptTooLarge", err)
+	}
+
+	x, err := prepare(exe, Options{TrustedKeys: ring, Sandbox: SandboxOff, MaxScriptBytes: info.Size()})
+	if err != nil {
+		t.Fatalf("a script at the limit: %v", err)
+	}
+	f, err := os.OpenFile(exe, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(bytes.Repeat([]byte("#"), 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, _, err := x.command("describe", t.TempDir(), nil); !errors.Is(err, ErrScriptTooLarge) {
+		t.Fatalf("a script grown past the limit after load: %v, want ErrScriptTooLarge", err)
+	}
+	if d := (Options{}).maxScriptBytes(); d != DefaultMaxScriptBytes {
+		t.Errorf("the default limit is %d", d)
 	}
 }

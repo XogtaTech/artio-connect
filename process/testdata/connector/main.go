@@ -218,6 +218,12 @@ func ptr(s string) *string { return &s }
 //	environ=PID      read /proc/PID/environ
 //	exec=PATH        run a program
 //	ptrace_child=1   start a child (sleep) and ptrace-attach to it
+//	ptrace_pid=PID   ptrace-attach to a process
+//	exec_other=PATH  run another program
+//	overwrite=PATH   open an existing file for writing, without creating it
+//	trunc_write=PATH open a file for writing with O_TRUNC
+//	ioctl=PATH       open a device read-only and ioctl it (RNDGETENTCNT)
+//	netlink=1        make a netlink socket
 func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) {
 	var out [][]*string
 	add := func(name string, err error) {
@@ -324,6 +330,33 @@ func openProbe(ctx context.Context, cfg connect.Config) (connect.Source, error) 
 	}
 	if o["ptrace_child"] != "" {
 		add("ptrace", ptraceChild())
+	}
+	if pid := o["ptrace_pid"]; pid != "" {
+		add("ptrace_pid", ptraceAttach(pid))
+	}
+	if p := o["exec_other"]; p != "" {
+		add("exec_other", exec.Command(p).Run()) // #nosec G204 -- test fixture: the sandbox denial probe execs the path the test gives it // nosemgrep: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command -- test fixture
+	}
+	if p := o["overwrite"]; p != "" {
+		f, err := os.OpenFile(p, os.O_WRONLY, 0) // #nosec G304 -- test fixture: the sandbox denial probe opens the path the test gives it
+		if err == nil {
+			_, err = f.Write([]byte("overwritten"))
+			_ = f.Close()
+		}
+		add("overwrite", err)
+	}
+	if p := o["trunc_write"]; p != "" {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_TRUNC, 0) // #nosec G304 -- test fixture: the sandbox denial probe opens the path the test gives it
+		if err == nil {
+			_ = f.Close()
+		}
+		add("trunc_write", err)
+	}
+	if p := o["ioctl"]; p != "" {
+		add("ioctl", deviceIoctl(p))
+	}
+	if o["netlink"] != "" {
+		add("netlink", netlinkSocket())
 	}
 
 	return &rows{ctx: ctx, cols: []string{"probe", "result"}, rows: out}, nil

@@ -3,6 +3,46 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## v1.6.1
+
+Fixes from iteration 17 and pentest round 4 (surface C). No API removed; two
+additions (`process.Options.MaxScriptBytes`, `process.ErrScriptTooLarge`).
+
+### Security — adversarial sandbox suite in CI (pentest round 4, surface C)
+
+`TestAHostileConnector` runs a hostile connector, signed with network
+`none`, under `on`, `strict-degraded` and `strict`, on the runner's kernel
+and as each older Landlock ABI it can apply. It tries to read the platform's
+files (a secret, a file beside it in the connectors directory, the
+platform's `/proc/PID/environ`), to write outside its directory (create,
+overwrite, `O_TRUNC`, `truncate(2)`), to execute another program (outside its
+grant, and beside it in the connectors directory), to open TCP, UDP and
+netlink sockets, to connect to the platform's Unix sockets by path and by
+abstract name, to signal and ptrace-attach to the platform (its parent), and
+to `ioctl` a device it may read. Each attempt is denied, or, where the level
+documents the right as unenforced on that ABI, recorded in
+`Connector.Sandbox.NotEnforced`; `strict` below ABI 6 is refused naming each
+right it lacks. A control run with the sandbox off shows every attempt
+working. It runs in `ci/check.sh` and in its own CI step, inside
+`ci-required`, which fails if it skipped (`ARTIO_REQUIRE_SANDBOX=1`).
+
+### Fixed
+
+- **strict-degraded warning noise on Landlock ABI 6 to 8** (iteration 17):
+  the `WARNING:` was logged for every connector load, and with
+  `NOT enforced: none` on ABI 5 to 8. The platform now logs one warning per
+  process, at the first load, naming the ABI and only the rights that ABI
+  leaves unenforced or to seccomp: on ABI 6 to 8 `RESOLVE_UNIX` alone, said
+  to be the same as strict; from ABI 9 no warning. Test:
+  `TestStrictDegradedWarnsOnceNamingOnlyItsRights` (ABI 1 to 10).
+- **The sealed-memfd copy of a script was unbounded** (iteration 17): a
+  script connector replaced with a huge file after load was read whole into
+  memory before its hash was checked. `process.Options.MaxScriptBytes`
+  (16 MiB by default, `DefaultMaxScriptBytes`; the platform's own setting,
+  no environment variable) bounds it: a larger script is refused with
+  `process.ErrScriptTooLarge` at load, and the copy stops reading at the
+  limit. Test: `TestAScriptOverTheLimitIsRefused`.
+
 ## v1.6.0
 
 ### Added — `strict-degraded`, the operator's explicit choice for an older kernel

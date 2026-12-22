@@ -126,7 +126,11 @@ The `.sig` name has a dot in it, so the loader, which only considers
     On Linux the copy is a memfd sealed against every change
     (`F_SEAL_WRITE`, `_GROW`, `_SHRINK`, `_SEAL`) before it is hashed, handed
     to the interpreter as `/proc/self/fd/3`: no process, the platform's own
-    account included, can change it. Elsewhere it is a file in the run's
+    account included, can change it. The copy holds at most
+    `Options.MaxScriptBytes` (the platform's own setting, 16 MiB by
+    default): a script over it is refused with `ErrScriptTooLarge` at load,
+    and a file grown past it since is refused by the copy, which stops
+    reading at the limit. Elsewhere it is a file in the run's
     private directory as above, with that residual. A script is therefore
     one self-contained file: files beside it are not covered by its
     signature, and `$0` is the copy. The interpreter is the system's own program and
@@ -322,9 +326,11 @@ when it loads a connector is what every run of it gets.
   signal to its own children, and a child cannot signal itself), because
   seccomp cannot see the process tree; before ABI 9, no Unix socket, as in
   strict. Before ABI 5 device `ioctl`s are **not** enforced: seccomp
-  cannot tell a device's descriptor from another. Every load logs a
-  `WARNING:` naming the kernel's ABI, what is not enforced and what seccomp
-  stands in for, and `process.Connector.Sandbox` (`SandboxReport`) records
+  cannot tell a device's descriptor from another. The platform logs one
+  `WARNING:`, at the first load and not per connector, naming the kernel's
+  ABI and only what that ABI leaves unenforced or to seccomp (on ABI 6 to 8
+  `RESOLVE_UNIX` alone, as strict does; from ABI 9 nothing, and no
+  warning), and `process.Connector.Sandbox` (`SandboxReport`) records
   the mode, the ABI and both lists, for the platform's run evidence. On ABI
   6 or later it is strict. On a non-Linux OS it refuses everything.
 - `off`: run as before. For a connector that needs filesystem access the
