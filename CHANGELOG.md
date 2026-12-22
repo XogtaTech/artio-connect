@@ -3,7 +3,7 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
-## Unreleased
+## v1.5.1
 
 ### Security — strict mode needs every right it promises (Linux 6.12+)
 
