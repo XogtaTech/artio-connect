@@ -267,3 +267,34 @@ func TestStrictRefusesWhereThereIsNoSandbox(t *testing.T) {
 		t.Errorf("Connector.Sandbox %+v", r)
 	}
 }
+
+// A negative Options.MaxScriptBytes is refused, naming the field, when the
+// options are given to LoadWith or RegisterDirWith: before any executable
+// is looked at, so no connector runs under a limit nobody chose. Zero is
+// DefaultMaxScriptBytes. Before iteration 18 a negative value silently
+// became the default.
+func TestANegativeLimitIsRefusedAtConstruction(t *testing.T) {
+	dir, _ := installed(t)
+	for _, n := range []int64{-1, -1 << 40} {
+		opts := Options{Sandbox: SandboxOff, MaxScriptBytes: n}
+		found, err := LoadWith(dir, opts)
+		if err == nil {
+			t.Fatalf("LoadWith with MaxScriptBytes %d: loaded %d connectors, want ErrNegativeLimit", n, len(found))
+		}
+		if !errors.Is(err, ErrNegativeLimit) || !strings.Contains(err.Error(), "MaxScriptBytes") {
+			t.Fatalf("LoadWith with MaxScriptBytes %d: %v, want ErrNegativeLimit naming MaxScriptBytes", n, err)
+		}
+		if _, err := RegisterDirWith(dir, opts); !errors.Is(err, ErrNegativeLimit) {
+			t.Fatalf("RegisterDirWith with MaxScriptBytes %d: %v, want ErrNegativeLimit", n, err)
+		}
+		if _, err := LoadWith(filepath.Join(dir, "missing"), opts); !errors.Is(err, ErrNegativeLimit) {
+			t.Fatalf("LoadWith of a missing directory with MaxScriptBytes %d: %v, want ErrNegativeLimit", n, err)
+		}
+	}
+	if d := (Options{}).maxScriptBytes(); d != DefaultMaxScriptBytes {
+		t.Errorf("MaxScriptBytes 0 is %d, want DefaultMaxScriptBytes", d)
+	}
+	if err := (Options{}).validate(); err != nil {
+		t.Errorf("the zero Options: %v", err)
+	}
+}

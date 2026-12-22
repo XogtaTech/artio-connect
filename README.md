@@ -25,7 +25,7 @@ small surface to be suspicious of. Go 1.25 or newer. The contract (`connect`,
 `connectv2`) depends on the standard library only; the `process` package also
 uses `golang.org/x/sys` for its Linux sandbox.
 
-**Status:** v1.6.0; the v1 contract is stable under semantic versioning — see
+**Status:** v1.6.2; the v1 contract is stable under semantic versioning — see
 [Versioning and stability](#versioning-and-stability). The contract has been
 implemented by two connectors so far, both written by XogtaTech:
 [artio-hana](https://github.com/xogtatech/artio-hana) (compiled in) and
@@ -478,8 +478,8 @@ through is executed; elsewhere a copy in the run's private 0700 directory is
 hashed and executed. A signed `#!` script runs as a verified copy under the
 interpreter its signed first line names, resolved to an absolute path at
 load (`#!/usr/bin/env NAME` included); on Linux that copy is a sealed memfd
-nothing can change, of at most `process.Options.MaxScriptBytes` (16 MiB by
-default; a larger script is refused with `process.ErrScriptTooLarge`, at load
+nothing can change, of at most `process.Options.MaxScriptBytes` (16 MiB when
+0; a negative value is refused with `process.ErrNegativeLimit`; a larger script is refused with `process.ErrScriptTooLarge`, at load
 and by the copy, which never holds more than the limit). Replacing or renaming the file after the check changes
 nothing. What remains is a process that can **write** the installed file:
 on Linux the executed descriptor is that file, so such a process could

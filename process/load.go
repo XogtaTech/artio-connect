@@ -95,8 +95,12 @@ func Load(dir string) ([]Connector, error) {
 // an error before it is executed — not even asked to describe itself — and is
 // not among the connectors returned. Each
 // executable's sandbox is planned here, and a line saying what it gets is
-// written to the platform's log.
+// written to the platform's log. Options with a negative limit are refused
+// with ErrNegativeLimit before the directory is read.
 func LoadWith(dir string, opts Options) ([]Connector, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
+	}
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err

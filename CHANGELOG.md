@@ -3,6 +3,21 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
+## v1.6.2
+
+Fix from iteration 18. No API removed; one addition
+(`process.ErrNegativeLimit`).
+
+### Fixed
+
+- **A negative `process.Options.MaxScriptBytes` became the default**
+  (iteration 18): any value below 1 silently meant `DefaultMaxScriptBytes`.
+  Now 0 means the default and a negative value is refused by `LoadWith` and
+  `RegisterDirWith`, before the directory is read, with an error wrapping
+  `process.ErrNegativeLimit` that names the field. `MaxScriptBytes` is the
+  only limit in `process.Options`. Test:
+  `TestANegativeLimitIsRefusedAtConstruction`.
+
 ## v1.6.1
 
 Fixes from iteration 17 and pentest round 4 (surface C). No API removed; two
