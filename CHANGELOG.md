@@ -3,7 +3,7 @@
 This project follows the compatibility rules in `STABILITY.md`. An entry that
 makes the conformance suite stricter names the rule it now enforces.
 
-## Unreleased
+## v1.6.0
 
 ### Added — `strict-degraded`, the operator's explicit choice for an older kernel
 
@@ -55,6 +55,9 @@ writes in its own directory work. It checks the warning and
 stand-ins close.
 
 ## v1.5.1
+
+Superseded by v1.6.0, which keeps everything below and adds
+`strict-degraded` for kernels before Linux 6.12.
 
 ### Security — strict mode needs every right it promises (Linux 6.12+)
 
