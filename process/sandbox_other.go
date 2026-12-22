@@ -16,7 +16,7 @@ import (
 // sandboxPlan has no members outside Linux: there is no sandbox to plan.
 type sandboxPlan struct{}
 
-func (*sandboxPlan) command(exe string, argv []string, dir string, env []string, verified *os.File) *exec.Cmd {
+func (*sandboxPlan) command(exe string, argv []string, dir string, env []string, fd *os.File, exeFD bool) *exec.Cmd {
 	panic("unreachable: no sandbox outside Linux")
 }
 
@@ -28,9 +28,17 @@ const execByDescriptor = false
 // descriptorPath is unused outside Linux.
 const descriptorPath = ""
 
+// scriptByDescriptor is false outside Linux: a verified script is run as a
+// verified copy in the run's private directory.
+const scriptByDescriptor = false
+
+func sealedCopy(path, want string) (*os.File, error) {
+	panic("unreachable: no memfd outside Linux")
+}
+
 // planSandbox outside Linux: signatures, the minimal environment and the
 // credential on stdin are all there is. Strict mode refuses.
-func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPlan, string, error) {
+func planSandbox(path string, caps trust.Capabilities, signed bool, opts Options) (*sandboxPlan, string, error) {
 	switch opts.Sandbox {
 	case SandboxStrict:
 		return nil, "", fmt.Errorf("%s=strict, and there is no connector sandbox on %s", SandboxEnv, runtime.GOOS)
@@ -38,8 +46,11 @@ func planSandbox(path string, caps trust.Capabilities, opts Options) (*sandboxPl
 		return nil, "sandbox off (" + SandboxEnv + "=off)", nil
 	}
 	note := "no sandbox on " + runtime.GOOS + " (signatures only)"
-	if caps.RestrictsNetwork() {
+	switch {
+	case caps.RestrictsNetwork():
 		note += "; the manifest's network restriction is not enforced here"
+	case !signed:
+		note += "; network NOT restricted (unsigned connector)"
 	}
 
 	return nil, note, nil

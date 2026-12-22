@@ -60,21 +60,40 @@ A connector run as its own program (`process`) can be held to more:
   renamed executable is refused before it runs, and what runs is exactly
   the bytes that were checked (the verified descriptor on Linux, a verified
   private copy elsewhere; a `#!` script as a verified copy under its pinned
-  interpreter), so swapping the file after the check changes nothing.
-- **A sandbox on Linux** — Landlock filesystem rules, TCP connect limited by
-  port when a signed manifest asks, a seccomp **deny-list**, `no_new_privs`,
-  no core dumps. It is on by default where the kernel has it, and logs what
-  it applied.
+  interpreter, on Linux a sealed memfd), so swapping the file after the
+  check changes nothing.
+- **A sandbox on Linux** — Landlock filesystem rules (the connector's own
+  executable, not its directory), TCP connect limited by port when a signed
+  manifest asks, signals and abstract Unix sockets scoped to the connector,
+  a seccomp **deny-list**, `no_new_privs`, no core dumps. It is on by
+  default where the kernel has it, and logs what it applied and names each
+  restriction the kernel cannot apply.
+- **Strict mode** (`ARTIO_CONNECTORS_SANDBOX=strict`) **needs Linux 6.12 or
+  later** (Landlock ABI 6) and seccomp, and refuses to run a connector on
+  anything less, naming the kernel's ABI, the ABI it needs and each right
+  that would be missing. Below Linux 7.1 (Landlock ABI 9), whose Landlock
+  cannot limit Unix sockets by path, strict refuses every Unix socket with
+  seccomp instead. Production runs strict with trusted keys.
 
 What that still leaves, stated plainly so nobody relies on more:
 
 - No sandbox at all on macOS, Windows or the BSDs.
 - The seccomp filter is a deny-list, not an allow-list. A `none` manifest
   allows no socket but a Unix-domain one; a `tcp-ports` manifest limits TCP by
-  port, never by host, and does not limit UDP (DNS needs it). An unsigned
-  connector's network is not limited at all.
-- On kernels whose Landlock cannot handle Unix sockets by path, a connector
-  can connect to any socket the account can reach (a Docker socket, say).
+  port, never by host, and does not limit UDP (DNS needs it). **An unsigned
+  connector's network is not limited at all**, by design (nothing signed
+  says what it needs), and the log line says so.
+- Outside strict mode, a kernel's missing Landlock rights are holes, each
+  named in the log line: before Linux 6.2 a connector can truncate any file
+  the account can write; before 6.7 a `tcp-ports` manifest is not enforced;
+  before 6.10 device `ioctl`s are not limited; before 6.12 it can signal any
+  process of the account (the platform included) and reach abstract Unix
+  sockets; before 7.1 it can connect to any Unix socket the account can reach
+  by path (a Docker socket, say).
+- A process that can write the installed connector file could rewrite it in
+  place between the signature check and the exec on Linux, where the
+  executed descriptor is that file (replacing or renaming it cannot). Install
+  connectors read-only to the platform's account.
 - The sandbox does not hide the credential from the connector, which needs
   it; a connector can send it, and the rows, to any host on an allowed port.
 - No memory or CPU limits.

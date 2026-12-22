@@ -97,13 +97,23 @@ The `.sig` name has a dot in it, so the loader, which only considers
     descriptor is executed: with `execveat` by the sandbox launcher, or as
     `/proc/self/fd/3` with the sandbox off. Replacing or renaming the file
     after the check changes nothing. The descriptor is the file itself, so
-    its contents are only as safe as its own write permission: keep the
-    connectors, like the directory, writable only by the platform's account.
+    its contents are only as safe as its own write permission. **Residual:**
+    a process that can write the file (one running as the platform's
+    account, if that account owns it) can rewrite it in place after the
+    hash and before `execveat`; once the program runs, the kernel refuses
+    writes to it (`ETXTBSY`), and a writer holding it open makes the exec
+    fail. Copying every program into a sealed memfd would close the window,
+    at the cost of a copy per run and of `/proc/self/exe` no longer naming
+    the installed file; instead, install connectors read-only to the
+    platform's account (owned by root, say), which closes it, or at the
+    least writable only by that account.
   - **Programs on macOS, Windows and the BSDs**, which cannot execute an
     open file, are copied into the run's private directory (mode 0700,
     created by the platform and removed when the run ends), the copy is
     hashed, and the copy is executed. Neither replacing the file nor
-    rewriting it in place reaches the run.
+    rewriting it in place reaches the run. **Residual:** the copy belongs to
+    the platform's account, so a process of that account could rewrite it
+    between its hash and its exec.
   - **`#!` scripts** (any OS but Windows): the verified bytes are the
     script, `#!` line included. That line is read from the bytes that were
     hashed and resolved once, at load: the interpreter must be an absolute
@@ -111,11 +121,15 @@ The `.sig` name has a dot in it, so the loader, which only considers
     reads the line. `#!/usr/bin/env NAME` is resolved to NAME's absolute
     path on the `PATH` connectors are given (relative entries skipped) and
     that program is run directly; an `env` line with options is left to
-    `env`. Each run copies the script into the run's private directory as
-    above, checks the copy, and runs the pinned interpreter on the copy, as
-    `<interpreter> [<argument>] <copy> <verb>`. A script is therefore one
-    self-contained file: files beside it are not covered by its signature,
-    and `$0` is the copy. The interpreter is the system's own program and
+    `env`. Each run copies the script, checks the copy, and runs the pinned
+    interpreter on the copy, as `<interpreter> [<argument>] <copy> <verb>`.
+    On Linux the copy is a memfd sealed against every change
+    (`F_SEAL_WRITE`, `_GROW`, `_SHRINK`, `_SEAL`) before it is hashed, handed
+    to the interpreter as `/proc/self/fd/3`: no process, the platform's own
+    account included, can change it. Elsewhere it is a file in the run's
+    private directory as above, with that residual. A script is therefore
+    one self-contained file: files beside it are not covered by its
+    signature, and `$0` is the copy. The interpreter is the system's own program and
     is not signed; the log line names it. A signed script whose interpreter
     cannot be resolved is refused at load and never run.
 
@@ -197,9 +211,14 @@ when it loads a connector is what every run of it gets.
    `ARTIO_CONNECTOR_*`), with `HOME` and `TMPDIR` pointed at the run's own
    empty directory, which is also its working directory.
 4. **Landlock** (kernel 5.13+). The filesystem is denied except:
-   - read and execute: the connector's own directory, and the system
-     program and library directories (`/usr`, `/lib*`, `/bin`, `/sbin`,
-     and `/nix/store` where it exists);
+   - read and execute: the connector's own executable (the verified
+     descriptor, or the path when nothing was verified; not the connectors
+     directory, so it cannot read other connectors or their signatures), and
+     the system program and library directories (`/usr`, `/lib*`, `/bin`,
+     `/sbin`, and `/nix/store` where it exists). A file a connector ships
+     beside itself is granted with `ARTIO_CONNECTORS_SANDBOX_READ`; reading
+     is enough for a shared library, which the dynamic loader maps rather
+     than executes;
    - read: the files a program needs to resolve names, find certificates and
      time zones (`/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`,
      `/etc/ssl`, `/etc/pki`, `/etc/passwd`, `/etc/localtime`, ...), its own
@@ -215,15 +234,34 @@ when it loads a connector is what every run of it gets.
      for `"tcp-ports"` **UDP is not restricted** (DNS keeps working, and so
      would anything else over UDP), and **hosts are not**: port 443 allowed
      is port 443 anywhere. `"none"` is closed by seccomp instead (item 5).
-     An unsigned connector, or one whose manifest says `"any"`, has an
-     unrestricted network.
+     **An unsigned connector, or one whose manifest says `"any"`, has an
+     unrestricted network**, by design: nothing signed says what it needs.
+     The log line says `network NOT restricted (unsigned connector: ...)` or
+     `(its signed manifest says any)`. Production trusts keys and runs
+     strict.
    - Scopes (ABI 6+, kernel 6.12+): signals and abstract Unix sockets are
      limited to the connector's own processes.
-   - Connecting to a Unix socket by path (a Docker socket the account can
-     reach, say) is denied only on kernels whose Landlock handles
-     `RESOLVE_UNIX`; on older ones it is not. The log line says which.
+   - Unix sockets by path (ABI 9+, kernel 7.1+, `RESOLVE_UNIX`): connecting
+     to one outside the sandbox (a Docker socket the account can reach, say)
+     is denied. On older kernels it is not, except in strict mode, which
+     refuses every Unix socket with seccomp instead (item 5).
    Rights the kernel does not know are left unhandled (best effort), and the
-   log line names the ABI.
+   log line names the ABI and, for each right it lacks, what that leaves
+   unrestricted. In full:
+
+   | right | Landlock ABI | Linux | without it, a connector can |
+   |---|---|---|---|
+   | filesystem rules | 1 | 5.13 | read, write and run anything the account can |
+   | `LANDLOCK_ACCESS_FS_TRUNCATE` | 3 | 6.2 | truncate any file the account can write (`truncate(2)`) |
+   | `LANDLOCK_ACCESS_NET_CONNECT_TCP`, `_BIND_TCP` | 4 | 6.7 | ignore a `tcp-ports` manifest |
+   | `LANDLOCK_ACCESS_FS_IOCTL_DEV` | 5 | 6.10 | use any `ioctl` on the device files it may open |
+   | `LANDLOCK_SCOPE_SIGNAL` | 6 | 6.12 | signal any process of the account, the platform included |
+   | `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` | 6 | 6.12 | connect to abstract Unix sockets outside the sandbox |
+   | `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` | 9 | 7.1 | connect to any Unix socket the account can reach by path |
+
+   ABI 2 (`REFER`) needs no entry: without it, moving a file between
+   directories is always denied. ABIs 7 and 8 add logging and thread
+   synchronisation, not rights; ABI 10's UDP rules are not used yet.
 5. **seccomp-bpf**, a **deny-list**, on amd64 and arm64: `ptrace`,
    `process_vm_readv/writev`, `pidfd_getfd`, `kcmp`, `mount` and the new
    mount API, `umount2`, `pivot_root`, `chroot`, `setns`, `unshare`, `clone`
@@ -238,8 +276,11 @@ when it loads a connector is what every run of it gets.
    also refuses `socket()` with `EPERM` for every address family but
    `AF_UNIX`: no TCP, UDP, raw, packet or netlink socket, which is what
    makes `"none"` mean no network (the platform hands the connector no
-   socket either: its standard streams are pipes). A deny-list is not a
-   sandbox on its own:
+   socket either: its standard streams are pipes). In strict mode on a
+   kernel whose Landlock lacks `RESOLVE_UNIX` (ABI 6 to 8), the filter also
+   refuses `socket(AF_UNIX)` and `socketpair()` of datagram sockets with
+   `EPERM`: no Unix socket by path or abstract name (see Modes). A
+   deny-list is not a sandbox on its own:
    everything not listed is allowed, and the filter's job is to take away
    the calls that let one process reach into another or into the kernel.
 6. **Not done:** user or mount namespaces. Ubuntu 24.04 restricts
@@ -254,9 +295,20 @@ when it loads a connector is what every run of it gets.
 - unset or `on` (default): apply what the kernel supports, and say what that
   was. A kernel without Landlock or seccomp gets what remains, and the log
   says what is missing.
-- `strict`: refuse to run a connector unless Landlock and seccomp can both
-  be applied, and, for a `"tcp-ports"` manifest, Landlock's network rules
-  too. (`"none"` needs seccomp, which strict already requires.) On a non-Linux OS strict refuses everything.
+- `strict`: refuse to run a connector unless every restriction the sandbox
+  makes can be applied: seccomp, and Landlock ABI 6 or later (Linux
+  6.12+), which has every right in the table above but `RESOLVE_UNIX`. The
+  refusal names the kernel's ABI, the ABI needed, and each right that would
+  be missing with what it leaves open. On ABI 6 to 8 strict closes Unix
+  sockets with seccomp instead of `RESOLVE_UNIX`: `socket(AF_UNIX)` and
+  datagram `socketpair()` fail with `EPERM` (a datagram socket can be sent
+  to a named one; a connected stream pair reaches nothing), so a connector
+  reaches no Unix socket, by path or abstract name, and the log line says
+  `no Unix sockets`. Requiring ABI 9 instead would make strict refuse every
+  kernel before 7.1, the enterprise distributions' included; the seccomp
+  rule is the stronger of the two (it also takes the connector's own Unix
+  sockets), and from ABI 9 Landlock's narrower rule is used. On a non-Linux
+  OS strict refuses everything. There is no other downgrade than `on`.
 - `off`: run as before. For a connector that needs filesystem access the
   sandbox denies, prefer `ARTIO_CONNECTORS_SANDBOX_READ`.
 
@@ -265,8 +317,9 @@ when it loads a connector is what every run of it gets.
 - It does not make an untrusted connectors directory safe on its own. A
   verified run executes the bytes that were checked (section 2), but without
   trusted keys nothing is checked and the path is run, and on Linux the
-  executed descriptor is the installed file, so the files must stay
-  writable only by the platform's account.
+  executed descriptor is the installed file, so the files must not be
+  writable by anything but the platform's account, and are best not
+  writable by it either (section 2).
 - A signed connector is one somebody vouched for, not one that is correct.
   The sandbox is what limits a signed connector that is wrong.
 - The sandbox does not hide the credential from the connector, which needs

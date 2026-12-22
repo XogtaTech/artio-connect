@@ -7,10 +7,11 @@
 name: ci
 
 # A change to Markdown alone runs no check (none reads it): the changes job
-# finds that and the other jobs skip. ci-required needs every job and is the
-# one status check branch protection requires: it passes only when each job
-# succeeded, or was skipped because the change was Markdown alone. A branch is
-# checked by its pull request, so a push runs CI only on main.
+# finds that and the other jobs skip. ci-required needs every job and is this
+# workflow's status check for branch protection, which requires it and the
+# six "security-scan / ..." checks from security.yml: it passes only when
+# each job succeeded, or was skipped because the change was Markdown alone. A
+# branch is checked by its pull request, so a push runs CI only on main.
 on:
   push:
     branches: [main]
@@ -110,13 +111,17 @@ jobs:
           GOVULNCHECK: ${{ matrix.go == 'stable' && 'run' || 'skip' }}
           # The sandbox's denial tests fail, rather than skip, on a runner
           # whose kernel cannot apply Landlock (with network rules) and
-          # seccomp: a skipped denial test proves nothing.
+          # seccomp, or cannot run strict mode (Landlock ABI 6, Linux 6.12+):
+          # a skipped denial test proves nothing.
           ARTIO_REQUIRE_SANDBOX: "1"
 
-      # The same denial tests, verbose, so the log shows what each probe got
-      # with the sandbox off and on, and the line the platform logs.
+      # The same denial tests, verbose, so the log shows the runner's kernel,
+      # what each probe got with the sandbox off, on and strict, and the line
+      # the platform logs.
       - name: sandbox denial evidence
-        run: go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCPAndUDP|TestTCPPortsLeavesUDPAndSaysSo' -count=1 -v
+        run: |
+          uname -r
+          go test ./process/ -run 'TestTheSandboxDeniesWhatItShould|TestTheRegisteredConnectorRanSandboxed|TestNetworkNoneDeniesTCPAndUDP|TestTCPPortsLeavesUDPAndSaysSo|TestTheRightsTheLogLineClaimsHoldOnThisKernel|TestAVerifiedScriptIsASealedCopy' -count=1 -v
         env:
           GOTOOLCHAIN: local
           ARTIO_REQUIRE_SANDBOX: "1"
@@ -150,9 +155,10 @@ jobs:
         env:
           GOTOOLCHAIN: local
 
-  # The one check branch protection requires. It fails unless changes
-  # succeeded and every other job succeeded, or was skipped because the
-  # change was Markdown alone (code=false). Cancelled or failed always fails.
+  # This workflow's required check (branch protection also requires the six
+  # security-scan checks). It fails unless changes succeeded and every other
+  # job succeeded, or was skipped because the change was Markdown alone
+  # (code=false). Cancelled or failed always fails.
   ci-required:
     name: ci-required
     needs: [changes, check, windows]

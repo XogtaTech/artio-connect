@@ -40,9 +40,14 @@ const (
 	SandboxOn SandboxMode = iota
 	// SandboxOff runs connectors without the sandbox.
 	SandboxOff
-	// SandboxStrict refuses a connector unless Landlock and seccomp can both
-	// be applied, and Landlock's network rules when its manifest restricts
-	// the network. Outside Linux it refuses every connector.
+	// SandboxStrict refuses a connector unless every restriction the
+	// sandbox makes can be applied: seccomp, and Landlock ABI 6 or later
+	// (Linux 6.12+), which has every right the sandbox uses — truncation,
+	// TCP ports, device ioctls, signal and abstract-socket scoping — but
+	// RESOLVE_UNIX (ABI 9, Linux 7.1). Below ABI 9 strict closes Unix
+	// sockets with seccomp instead: none at all, rather than none by path.
+	// The refusal names the kernel's ABI, the ABI needed and each right
+	// missing. Outside Linux it refuses every connector.
 	SandboxStrict
 )
 
@@ -178,7 +183,7 @@ func prepare(path string, opts Options) (*executable, error) {
 				"any executable in the connectors directory is run", TrustedKeysEnv))
 		})
 	}
-	box, note, err := planSandbox(path, caps, opts)
+	box, note, err := planSandbox(path, caps, x.sum != "", opts)
 	if err != nil {
 		return nil, fmt.Errorf("connector %s is refused, and was not run: %w", path, err)
 	}
@@ -206,8 +211,17 @@ func logLine(s string) {
 //     check changes nothing;
 //   - a program elsewhere is copied into the run's private directory, the
 //     copy is hashed, and the copy is executed;
-//   - a "#!" script is copied the same way, and the interpreter its signed
-//     first line names, resolved when it was loaded, is run on the copy.
+//   - a "#!" script is copied, on Linux into a sealed memfd handed to the
+//     interpreter as /proc/self/fd/3 (nothing can change it after the
+//     check), elsewhere into the run's private directory; the copy is
+//     hashed, and the interpreter its signed first line names, resolved
+//     when it was loaded, is run on it.
+//
+// On Linux the executed descriptor is the installed file itself: a process
+// that may write that file could rewrite it in place between the check and
+// the exec (once it runs, the kernel refuses writes to it). Installing
+// connectors read-only to the platform's account closes that; see
+// docs/design/connector-trust.md.
 //
 // When nothing was verified there are no verified bytes to hold to, and the
 // path is run.
@@ -217,10 +231,25 @@ func (x *executable) command(verb, dir string, env []string) (*exec.Cmd, func(),
 	case x.sum == "":
 		argv := []string{x.path, verb}
 		if x.box != nil {
-			return x.box.command(x.path, argv, dir, env, nil), done, nil
+			return x.box.command(x.path, argv, dir, env, nil, false), done, nil
 		}
 
 		return plainCommand(x.path, argv, env), done, nil
+
+	case x.interp != nil && scriptByDescriptor:
+		f, err := sealedCopy(x.path, x.sum)
+		if err != nil {
+			return nil, nil, err
+		}
+		done = func() { _ = f.Close() }
+		argv := append(append(make([]string, 0, len(x.interp)+2), x.interp...), descriptorPath, verb)
+		if x.box != nil {
+			return x.box.command(x.interp[0], argv, dir, env, f, false), done, nil
+		}
+		cmd := plainCommand(x.interp[0], argv, env)
+		cmd.ExtraFiles = []*os.File{f}
+
+		return cmd, done, nil
 
 	case x.interp != nil:
 		script, err := x.verifiedCopy(dir, 0o600)
@@ -229,7 +258,7 @@ func (x *executable) command(verb, dir string, env []string) (*exec.Cmd, func(),
 		}
 		argv := append(append(make([]string, 0, len(x.interp)+2), x.interp...), script, verb)
 		if x.box != nil {
-			return x.box.command(x.interp[0], argv, dir, env, nil), done, nil
+			return x.box.command(x.interp[0], argv, dir, env, nil, false), done, nil
 		}
 
 		return plainCommand(x.interp[0], argv, env), done, nil
@@ -242,7 +271,7 @@ func (x *executable) command(verb, dir string, env []string) (*exec.Cmd, func(),
 		done = func() { _ = f.Close() }
 		argv := []string{x.path, verb}
 		if x.box != nil {
-			return x.box.command(x.path, argv, dir, env, f), done, nil
+			return x.box.command(x.path, argv, dir, env, f, true), done, nil
 		}
 		cmd := plainCommand(descriptorPath, argv, env)
 		cmd.ExtraFiles = []*os.File{f}
