@@ -275,8 +275,12 @@ func TestNetworkNoneDeniesTCPAndUDP(t *testing.T) {
 	} else if on["unix"] != "ok" {
 		t.Errorf("network none: a Unix socket in its own directory gave %q; it should be allowed", on["unix"])
 	}
-	if !strings.Contains(forwarded.String(), "network none (seccomp: no socket but AF_UNIX") {
-		t.Error("the load did not log network none as applied")
+	applied := "network none (seccomp: no socket but AF_UNIX"
+	if mode == SandboxStrict && k.fs&llResolveUnix == 0 {
+		applied = "network none (seccomp: no socket at all)"
+	}
+	if !strings.Contains(forwarded.String(), applied) {
+		t.Errorf("the load did not log %q", applied)
 	}
 }
 
