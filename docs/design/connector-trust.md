@@ -127,8 +127,8 @@ The `.sig` name has a dot in it, so the loader, which only considers
     (`F_SEAL_WRITE`, `_GROW`, `_SHRINK`, `_SEAL`) before it is hashed, handed
     to the interpreter as `/proc/self/fd/3`: no process, the platform's own
     account included, can change it. The copy holds at most
-    `Options.MaxScriptBytes` (the platform's own setting, 16 MiB by
-    default): a script over it is refused with `ErrScriptTooLarge` at load,
+    `Options.MaxScriptBytes` (the platform's own setting, 16 MiB when
+    0; a negative value is refused with `ErrNegativeLimit` at load): a script over it is refused with `ErrScriptTooLarge` at load,
     and a file grown past it since is refused by the copy, which stops
     reading at the limit. Elsewhere it is a file in the run's
     private directory as above, with that residual. A script is therefore

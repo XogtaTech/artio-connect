@@ -112,7 +112,8 @@ type Options struct {
 	SandboxRead []string
 
 	// MaxScriptBytes is the largest verified "#!" script connector the
-	// platform runs; 0 is DefaultMaxScriptBytes. On Linux each run copies
+	// platform runs; 0 is DefaultMaxScriptBytes, and a negative value is
+	// refused with ErrNegativeLimit. On Linux each run copies
 	// the script into a sealed in-memory file, so this bounds the memory a
 	// run can take for it. A larger script is refused with
 	// ErrScriptTooLarge, at load and, on Linux, by every run's copy. It is
@@ -217,8 +218,22 @@ const DefaultMaxScriptBytes int64 = 16 << 20
 // larger than Options.MaxScriptBytes.
 var ErrScriptTooLarge = errors.New("the script connector is larger than Options.MaxScriptBytes allows")
 
+// ErrNegativeLimit is the error, wrapped and naming the field, for an
+// Options limit below zero. Zero is the limit's default; a negative value is
+// refused by LoadWith and RegisterDirWith rather than read as the default.
+var ErrNegativeLimit = errors.New("a negative limit is not allowed (0 is the default)")
+
+// validate refuses a negative limit.
+func (o Options) validate() error {
+	if o.MaxScriptBytes < 0 {
+		return fmt.Errorf("process.Options.MaxScriptBytes is %d: %w", o.MaxScriptBytes, ErrNegativeLimit)
+	}
+
+	return nil
+}
+
 func (o Options) maxScriptBytes() int64 {
-	if o.MaxScriptBytes > 0 {
+	if o.MaxScriptBytes != 0 {
 		return o.MaxScriptBytes
 	}
 
@@ -283,6 +298,9 @@ var unsignedWarning sync.Once
 // signature when keys are trusted, and plans its sandbox. It runs nothing.
 // The line it logs says both.
 func prepare(path string, opts Options) (*executable, error) {
+	if err := opts.validate(); err != nil {
+		return nil, err
+	}
 	x := &executable{path: path}
 	var caps trust.Capabilities
 	sig := "signature not checked"
